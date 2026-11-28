@@ -41,6 +41,7 @@ qemu-system-arm \
   -device rtl8139,netdev=net0 \
   -nographic \
   -serial "file:${SERIAL_LOG}" \
+  -audio none \
   -monitor none &
 QEMU_PID=$!
 
