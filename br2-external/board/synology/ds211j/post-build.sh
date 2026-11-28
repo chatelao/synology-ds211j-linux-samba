@@ -1,0 +1,26 @@
+#!/bin/sh
+set -eu
+
+TARGET_DIR="$1"
+RCLONE_VER="${RCLONE_VERSION:-v1.68.2}"
+
+mkdir -p "${TARGET_DIR}/srv/data" "${TARGET_DIR}/srv/media" "${TARGET_DIR}/var/lock"
+chmod 0755 "${TARGET_DIR}/etc/init.d/S45storage-tuning"
+chmod 0755 "${TARGET_DIR}/etc/init.d/S50services"
+chmod 0755 "${TARGET_DIR}/usr/local/bin/cloud-sync.sh"
+
+# Statisches ARMv5-Binary von rclone einbetten (0 MB RAM im Leerlauf)
+if [ ! -x "${TARGET_DIR}/usr/local/bin/rclone" ]; then
+  TMP_DIR=$(mktemp -d)
+  trap 'rm -rf "$TMP_DIR"' EXIT
+  RCLONE_URL="https://downloads.rclone.org/${RCLONE_VER}/rclone-${RCLONE_VER}-linux-arm.zip"
+  if wget -q -O "${TMP_DIR}/rclone.zip" "$RCLONE_URL"; then
+    unzip -q -o "${TMP_DIR}/rclone.zip" -d "${TMP_DIR}"
+    install -D -m 0755 "${TMP_DIR}/rclone-${RCLONE_VER}-linux-arm/rclone" "${TARGET_DIR}/usr/local/bin/rclone"
+  else
+    echo "WARN: Konnte rclone ARMv5 Binary nicht herunterladen (${RCLONE_URL})"
+  fi
+fi
+
+# Test-Marker fuer automatisierte QEMU-Pruefung anlegen
+echo "DS211J_MEDIA_OK" > "${TARGET_DIR}/srv/media/verify.txt"

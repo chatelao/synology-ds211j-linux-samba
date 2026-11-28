@@ -1,0 +1,2 @@
+/srv/media 192.168.1.0/24(ro,sync,no_subtree_check,no_root_squash) 127.0.0.1(ro,sync,no_subtree_check,no_root_squash)
+/srv/data  192.168.1.0/24(rw,sync,no_subtree_check) 127.0.0.1(rw,sync,no_subtree_check)

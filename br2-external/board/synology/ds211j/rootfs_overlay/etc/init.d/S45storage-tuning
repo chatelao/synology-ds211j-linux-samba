@@ -1,0 +1,34 @@
+#!/bin/sh
+# WD Red 3.0 TB (WD30EFRX CMR) & RAID-1 Runtime Tuning
+
+case "$1" in
+  start)
+    echo "Applying WD30EFRX & RAID-1 storage tuning..."
+    for dev in /sys/block/sd*; do
+      [ -d "$dev" ] || continue
+      name=$(basename "$dev")
+      if [ -w "$dev/queue/scheduler" ]; then
+        echo mq-deadline > "$dev/queue/scheduler" 2>/dev/null || true
+      fi
+      if command -v blockdev >/dev/null 2>&1; then
+        blockdev --setra 4096 "/dev/$name" 2>/dev/null || true
+      fi
+      # 20-Minuten-Standby nur auf realer SATA-Hardware (nicht in QEMU-SCSI)
+      if [ -x /sbin/hdparm ] && ! grep -qi "QEMU" "$dev/device/vendor" 2>/dev/null; then
+        /sbin/hdparm -S 240 "/dev/$name" >/dev/null 2>&1 || true
+      fi
+    done
+
+    # RAID-1 Rebuild-Drosselung gegen CPU-/RAM-Ueberlastung
+    if [ -w /proc/sys/dev/raid/speed_limit_max ]; then
+      echo 25000 > /proc/sys/dev/raid/speed_limit_max
+      echo 5000  > /proc/sys/dev/raid/speed_limit_min
+    fi
+    ;;
+  stop)
+    ;;
+  *)
+    echo "Usage: $0 {start|stop}"
+    exit 1
+    ;;
+esac

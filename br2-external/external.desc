@@ -1,0 +1,2 @@
+name: DS211J_NAS
+desc: Custom Linux 6.6 LTS + musl Firmware for Synology DS211j (ARMv5) and QEMU Test Target
