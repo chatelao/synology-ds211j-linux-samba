@@ -33,7 +33,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends shellcheck
-          sudo apt-get install -y --no-install-recommends ipxe-qemu
 
       - name: ShellCheck auf Skripten
         run: |
@@ -68,7 +67,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential bc cpio unzip rsync file wget curl git \
             libncurses-dev python3 u-boot-tools ccache \
-            qemu-system-arm smbclient netcat-openbsd openssh-client
+            qemu-system-arm smbclient netcat-openbsd openssh-client \
+            ipxe-qemu
 
       - name: Buildroot Source herunterladen
         run: |
