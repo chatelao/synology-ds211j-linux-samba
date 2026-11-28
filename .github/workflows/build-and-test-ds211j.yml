@@ -84,7 +84,10 @@ jobs:
           key: br-qemu-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/qemu_arm926_test_defconfig', 'br2-external/board/synology/ds211j/linux-qemu-test.fragment') }}
           restore-keys: |
             br-qemu-${{ env.BR_VERSION }}-
-
+            
+      - name: Make board scripts executable
+        run: chmod +x br2-external/board/synology/ds211j/*.sh
+      
       - name: QEMU-Test-Firmware (ARMv5 arm926t + musl) bauen
         run: |
           make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-qemu" qemu_arm926_test_defconfig
