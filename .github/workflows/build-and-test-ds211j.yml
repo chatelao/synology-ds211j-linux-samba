@@ -1,0 +1,161 @@
+name: Build DS211j Firmware & Test in QEMU
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      buildroot_version:
+        description: 'Buildroot LTS Version'
+        required: false
+        default: '2024.02.10'
+      skip_prod_build:
+        description: 'Nur QEMU-Test bauen (schneller bei Iteration)'
+        type: boolean
+        required: false
+        default: false
+
+env:
+  BR_VERSION: ${{ github.event.inputs.buildroot_version || '2024.02.10' }}
+  RCLONE_VERSION: 'v1.68.2'
+
+jobs:
+  lint-configs:
+    name: Syntax- & Konfigurationspruefung
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install Lint Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends shellcheck
+
+      - name: ShellCheck auf Skripten
+        run: |
+          shellcheck -s sh br2-external/board/synology/ds211j/post-build.sh
+          shellcheck -s sh br2-external/board/synology/ds211j/rootfs_overlay/usr/local/bin/cloud-sync.sh
+          shellcheck -s sh br2-external/board/synology/ds211j/rootfs_overlay/etc/init.d/S45storage-tuning
+          shellcheck -s sh br2-external/board/synology/ds211j/rootfs_overlay/etc/init.d/S50services
+          shellcheck -s bash scripts/qemu-test-suite.sh
+
+      - name: Pruefe Pflicht-Kconfig-Flags
+        run: |
+          for frag in br2-external/board/synology/ds211j/linux-ds211j.fragment br2-external/board/synology/ds211j/linux-qemu-test.fragment; do
+            grep -q '^CONFIG_SMB_SERVER=y' "$frag"
+            grep -q '^CONFIG_NFSD_V3=y' "$frag"
+            grep -q '^CONFIG_MD_RAID1=y' "$frag"
+            grep -q '^CONFIG_EFI_PARTITION=y' "$frag"
+            grep -q '^CONFIG_NF_TABLES=y' "$frag"
+          done
+
+  build-and-test-qemu:
+    name: Build ARMv5 Userspace & QEMU Integrationstest
+    needs: lint-configs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install Buildroot & QEMU Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc cpio unzip rsync file wget curl git \
+            libncurses-dev python3 u-boot-tools ccache \
+            qemu-system-arm smbclient netcat-openbsd openssh-client
+
+      - name: Buildroot Source herunterladen
+        run: |
+          wget -q "https://buildroot.org/downloads/buildroot-${BR_VERSION}.tar.xz"
+          tar -xf "buildroot-${BR_VERSION}.tar.xz"
+          mv "buildroot-${BR_VERSION}" buildroot
+
+      - name: Cache Buildroot Downloads & ccache
+        uses: actions/cache@v4
+        with:
+          path: |
+            buildroot/dl
+            ~/.buildroot-ccache
+          key: br-qemu-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/qemu_arm926_test_defconfig', 'br2-external/board/synology/ds211j/linux-qemu-test.fragment') }}
+          restore-keys: |
+            br-qemu-${{ env.BR_VERSION }}-
+
+      - name: QEMU-Test-Firmware (ARMv5 arm926t + musl) bauen
+        run: |
+          make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-qemu" qemu_arm926_test_defconfig
+          make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-qemu" -j"$(nproc)"
+
+      - name: Automatisierte QEMU-Testsuite ausfuehren
+        run: |
+          chmod +x scripts/qemu-test-suite.sh
+          ./scripts/qemu-test-suite.sh "${PWD}/out-qemu/images"
+
+      - name: QEMU-Logs bei Fehler oder Erfolg archivieren
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-test-logs
+          path: |
+            qemu-serial.log
+            qemu-test-report.txt
+          retention-days: 14
+
+  build-ds211j-firmware:
+    name: Build Produktiv-Firmware (Synology DS211j)
+    needs: [lint-configs, build-and-test-qemu]
+    if: ${{ !inputs.skip_prod_build }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install Buildroot Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc cpio unzip rsync file wget curl git \
+            libncurses-dev python3 u-boot-tools ccache
+
+      - name: Buildroot Source herunterladen
+        run: |
+          wget -q "https://buildroot.org/downloads/buildroot-${BR_VERSION}.tar.xz"
+          tar -xf "buildroot-${BR_VERSION}.tar.xz"
+          mv "buildroot-${BR_VERSION}" buildroot
+
+      - name: Cache Buildroot Downloads & ccache
+        uses: actions/cache@v4
+        with:
+          path: |
+            buildroot/dl
+            ~/.buildroot-ccache
+          key: br-ds211j-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/ds211j_defconfig', 'br2-external/board/synology/ds211j/linux-ds211j.fragment') }}
+          restore-keys: |
+            br-ds211j-${{ env.BR_VERSION }}-
+            br-qemu-${{ env.BR_VERSION }}-
+
+      - name: DS211j Produktiv-Image (uImage + DTB + musl RootFS) bauen
+        run: |
+          make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-ds211j" ds211j_defconfig
+          make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-ds211j" -j"$(nproc)"
+
+      - name: SHA256-Pruefsummen erstellen
+        run: |
+          cd out-ds211j/images
+          sha256sum uImage rootfs.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Produktiv-Firmware als Artefakt hochladen
+        uses: actions/upload-artifact@v4
+        with:
+          name: ds211j-firmware-linux66-musl
+          path: |
+            out-ds211j/images/uImage
+            out-ds211j/images/rootfs.tar.gz
+            out-ds211j/images/SHA256SUMS.txt
+          retention-days: 30
