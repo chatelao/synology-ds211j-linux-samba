@@ -1,5 +1,0 @@
-config BR2_PACKAGE_P910ND
-	bool "p910nd"
-	help
-	  Lightweight non-spooling printer daemon (TCP port 9100 -> /dev/usb/lp0).
-	  Ideal for 128 MB RAM NAS systems behind a CUPS/AirPrint bridge.
