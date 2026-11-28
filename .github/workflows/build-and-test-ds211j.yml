@@ -86,16 +86,17 @@ jobs:
           tar -xf "buildroot-${BR_VERSION}.tar.xz"
           mv "buildroot-${BR_VERSION}" buildroot
 
-      - name: Cache Buildroot Downloads
-        uses: actions/cache@v4
+      - name: Restore Buildroot Downloads Cache
+        id: cache-dl-qemu
+        uses: actions/cache/restore@v4
         with:
           path: buildroot/dl
           key: br-dl-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/qemu_arm926_test_defconfig') }}
           restore-keys: |
             br-dl-${{ env.BR_VERSION }}-
 
-      - name: Cache Kernel & Toolchain ccache
-        uses: actions/cache@v4
+      - name: Restore Kernel & Toolchain ccache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ env.CCACHE_DIR }}
           key: br-ccache-qemu-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/qemu_arm926_test_defconfig', 'br2-external/board/synology/ds211j/linux-qemu-test.fragment') }}-${{ github.run_id }}
@@ -116,6 +117,22 @@ jobs:
             BR2_CCACHE_USE_BASEDIR=y \
             -j"$(nproc)"
           ccache -s
+
+      - name: Save Buildroot Downloads Cache (even on failure)
+        if: always() && steps.cache-dl-qemu.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: buildroot/dl
+          key: br-dl-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/qemu_arm926_test_defconfig') }}
+
+      - name: Save Kernel & Toolchain ccache (even on failure)
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: br-ccache-qemu-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/qemu_arm926_test_defconfig', 'br2-external/board/synology/ds211j/linux-qemu-test.fragment') }}-${{ github.run_id }}
 
       - name: Automatisierte QEMU-Testsuite ausfuehren
         run: |
@@ -155,16 +172,17 @@ jobs:
           tar -xf "buildroot-${BR_VERSION}.tar.xz"
           mv "buildroot-${BR_VERSION}" buildroot
 
-      - name: Cache Buildroot Downloads
-        uses: actions/cache@v4
+      - name: Restore Buildroot Downloads Cache
+        id: cache-dl-ds211j
+        uses: actions/cache/restore@v4
         with:
           path: buildroot/dl
           key: br-dl-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/ds211j_defconfig') }}
           restore-keys: |
             br-dl-${{ env.BR_VERSION }}-
 
-      - name: Cache Kernel & Toolchain ccache
-        uses: actions/cache@v4
+      - name: Restore Kernel & Toolchain ccache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ env.CCACHE_DIR }}
           key: br-ccache-ds211j-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/ds211j_defconfig', 'br2-external/board/synology/ds211j/linux-ds211j.fragment') }}-${{ github.run_id }}
@@ -184,6 +202,22 @@ jobs:
             -j"$(nproc)"
           ccache -s
 
+      - name: Save Buildroot Downloads Cache (even on failure)
+        if: always() && steps.cache-dl-ds211j.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: buildroot/dl
+          key: br-dl-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/ds211j_defconfig') }}
+
+      - name: Save Kernel & Toolchain ccache (even on failure)
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: br-ccache-ds211j-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/ds211j_defconfig', 'br2-external/board/synology/ds211j/linux-ds211j.fragment') }}-${{ github.run_id }}
+
       - name: SHA256-Pruefsummen erstellen
         run: |
           cd out-ds211j/images
@@ -197,6 +231,4 @@ jobs:
           path: |
             out-ds211j/images/uImage
             out-ds211j/images/rootfs.tar.gz
-            out-ds211j/images/SHA256SUMS.txt
-          retention-days: 30
-          
+            out-ds211j/images/SHA
