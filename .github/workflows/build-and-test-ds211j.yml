@@ -20,6 +20,16 @@ on:
 env:
   BR_VERSION: ${{ github.event.inputs.buildroot_version || '2024.02.10' }}
   RCLONE_VERSION: 'v1.68.2'
+  # Deterministic Kbuild metadata so kernel objects hit ccache across CI runs
+  KBUILD_BUILD_TIMESTAMP: 'Thu Jan 1 00:00:00 UTC 1970'
+  KBUILD_BUILD_USER: 'buildroot'
+  KBUILD_BUILD_HOST: 'buildroot'
+  # Tune ccache for Linux kernel compilation
+  CCACHE_DIR: '/home/runner/.buildroot-ccache'
+  CCACHE_COMPRESS: '1'
+  CCACHE_COMPRESSLEVEL: '6'
+  CCACHE_MAXSIZE: '4G'
+  CCACHE_SLOPPINESS: 'time_macros,file_macro,include_file_mtime,locale'
 
 jobs:
   lint-configs:
@@ -76,23 +86,36 @@ jobs:
           tar -xf "buildroot-${BR_VERSION}.tar.xz"
           mv "buildroot-${BR_VERSION}" buildroot
 
-      - name: Cache Buildroot Downloads & ccache
+      - name: Cache Buildroot Downloads
         uses: actions/cache@v4
         with:
-          path: |
-            buildroot/dl
-            ~/.buildroot-ccache
-          key: br-qemu-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/qemu_arm926_test_defconfig', 'br2-external/board/synology/ds211j/linux-qemu-test.fragment') }}
+          path: buildroot/dl
+          key: br-dl-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/qemu_arm926_test_defconfig') }}
           restore-keys: |
-            br-qemu-${{ env.BR_VERSION }}-
-            
+            br-dl-${{ env.BR_VERSION }}-
+
+      - name: Cache Kernel & Toolchain ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: br-ccache-qemu-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/qemu_arm926_test_defconfig', 'br2-external/board/synology/ds211j/linux-qemu-test.fragment') }}-${{ github.run_id }}
+          restore-keys: |
+            br-ccache-qemu-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/qemu_arm926_test_defconfig', 'br2-external/board/synology/ds211j/linux-qemu-test.fragment') }}-
+            br-ccache-qemu-${{ env.BR_VERSION }}-
+
       - name: Make board scripts executable
         run: chmod +x br2-external/board/synology/ds211j/*.sh
-      
+
       - name: QEMU-Test-Firmware (ARMv5 arm926t + musl) bauen
         run: |
+          ccache -z
           make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-qemu" qemu_arm926_test_defconfig
-          make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-qemu" -j"$(nproc)"
+          make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-qemu" \
+            BR2_CCACHE=y \
+            BR2_CCACHE_DIR="${CCACHE_DIR}" \
+            BR2_CCACHE_USE_BASEDIR=y \
+            -j"$(nproc)"
+          ccache -s
 
       - name: Automatisierte QEMU-Testsuite ausfuehren
         run: |
@@ -132,21 +155,34 @@ jobs:
           tar -xf "buildroot-${BR_VERSION}.tar.xz"
           mv "buildroot-${BR_VERSION}" buildroot
 
-      - name: Cache Buildroot Downloads & ccache
+      - name: Cache Buildroot Downloads
         uses: actions/cache@v4
         with:
-          path: |
-            buildroot/dl
-            ~/.buildroot-ccache
-          key: br-ds211j-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/ds211j_defconfig', 'br2-external/board/synology/ds211j/linux-ds211j.fragment') }}
+          path: buildroot/dl
+          key: br-dl-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/ds211j_defconfig') }}
           restore-keys: |
-            br-ds211j-${{ env.BR_VERSION }}-
-            br-qemu-${{ env.BR_VERSION }}-
+            br-dl-${{ env.BR_VERSION }}-
+
+      - name: Cache Kernel & Toolchain ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: br-ccache-ds211j-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/ds211j_defconfig', 'br2-external/board/synology/ds211j/linux-ds211j.fragment') }}-${{ github.run_id }}
+          restore-keys: |
+            br-ccache-ds211j-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/ds211j_defconfig', 'br2-external/board/synology/ds211j/linux-ds211j.fragment') }}-
+            br-ccache-ds211j-${{ env.BR_VERSION }}-
+            br-ccache-qemu-${{ env.BR_VERSION }}-
 
       - name: DS211j Produktiv-Image (uImage + DTB + musl RootFS) bauen
         run: |
+          ccache -z
           make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-ds211j" ds211j_defconfig
-          make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-ds211j" -j"$(nproc)"
+          make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-ds211j" \
+            BR2_CCACHE=y \
+            BR2_CCACHE_DIR="${CCACHE_DIR}" \
+            BR2_CCACHE_USE_BASEDIR=y \
+            -j"$(nproc)"
+          ccache -s
 
       - name: SHA256-Pruefsummen erstellen
         run: |
@@ -163,3 +199,4 @@ jobs:
             out-ds211j/images/rootfs.tar.gz
             out-ds211j/images/SHA256SUMS.txt
           retention-days: 30
+          
