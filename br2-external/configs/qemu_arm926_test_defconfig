@@ -1,3 +1,5 @@
+BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_DEVTMPFS=y
+
 # Identical ARMv5TE + musl ABI as DS211j for binary-exact userland testing in QEMU
 BR2_arm=y
 BR2_arm926t=y
