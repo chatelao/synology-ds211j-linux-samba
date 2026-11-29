@@ -31,7 +31,7 @@ ssh_guest() {
   if [ -n "$SSH_KEY" ]; then
     ssh_opts+=(-i "$SSH_KEY")
   fi
-  ssh "${ssh_opts[@]}" root@127.0.0.1 "$@"
+  ssh "${ssh_opts[@]}" root@127.0.0.1 sh -eu
 }
 
 : > "$SERIAL_LOG"
@@ -83,9 +83,9 @@ log "OK: Linux 6.6 LTS auf ARMv5 (128 MB RAM) erfolgreich gebootet."
 sleep 5
 
 # 3. RAID-1 (mdadm + ext4 + Degraded-Mode + Rebuild) & NFSv3-Loopback via SSH
-if ssh_guest "true" 2>/dev/null; then
+if ssh_guest <<< "true" 2>/dev/null; then
   log "Teste RAID-1 Erstellung, Mount, Ausfall (Degraded) & Rebuild via SSH..."
-  ssh_guest 'set -eu
+  ssh_guest <<'EOF' || fail_with_log "RAID-1-Test im Gast fehlgeschlagen!"
     test -b /dev/sda && test -b /dev/sdb
     mdadm --create /dev/md0 --level=1 --raid-devices=2 --metadata=1.2 --force --run /dev/sda /dev/sdb
     mkfs.ext4 -q -F /dev/md0
@@ -109,16 +109,16 @@ if ssh_guest "true" 2>/dev/null; then
       sleep 1
     done
     grep -q "\[UU\]" /proc/mdstat
-  ' || fail_with_log "RAID-1-Test im Gast fehlgeschlagen!"
+EOF
   log "OK: RAID-1 Erstellung, Degraded-Read und Rebuild [UU] verifiziert."
 
   log "Teste echten NFSv3-Loopback-Mount im Gast..."
-  ssh_guest 'set -eu
+  ssh_guest <<'EOF' || fail_with_log "NFSv3-Loopback-Mount fehlgeschlagen!"
     mkdir -p /mnt/nfs_test
     mount -t nfs -o vers=3,nolock 127.0.0.1:/srv/data /mnt/nfs_test
     grep -qx "RAID1_SURVIVAL_TOKEN" /mnt/nfs_test/raid_check.txt
     umount /mnt/nfs_test
-  ' || fail_with_log "NFSv3-Loopback-Mount fehlgeschlagen!"
+EOF
   log "OK: NFSv3-Loopback-Mount & Lesen verifiziert."
 else
   log "WARNUNG: SSH-Login (Port 10022) nicht konfiguriert – RAID-1 & NFSv3-Loopback uebersprungen."
