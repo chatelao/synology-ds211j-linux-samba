@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       buildroot_version:
-            description: 'Buildroot LTS Version'
-            required: false
-            default: '2025.02.20'
+        description: 'Buildroot LTS Version'
+        required: false
+        default: '2025.02.20'
       skip_prod_build:
         description: 'Nur QEMU-Test bauen (schneller bei Iteration)'
         type: boolean
@@ -192,9 +192,9 @@ jobs:
         run: |
           TARBALL="buildroot-${BR_VERSION}.tar.xz"
           if [ ! -f "$TARBALL" ]; then
-            wget -q "https://buildroot.org/downloads/${TARBALL}"
-            wget -q "https://buildroot.org/downloads/${TARBALL}.sha256"
-            sha256sum -c "${TARBALL}.sha256"
+            curl -fsSLO "https://buildroot.org/downloads/${TARBALL}"
+            curl -fsSLO "https://buildroot.org/downloads/${TARBALL}.sign"
+            sed -n 's/^SHA256: //p' "${TARBALL}.sign" | sha256sum -c -
           fi
           tar -xf "$TARBALL"
           mv "buildroot-${BR_VERSION}" buildroot
