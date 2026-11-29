@@ -2,6 +2,7 @@
 set -euo pipefail
 
 IMG_DIR="${1:-out-qemu/images}"
+PROD_ROOTFS_TAR="${2:-}"
 SERIAL_LOG="qemu-serial.log"
 REPORT="qemu-test-report.txt"
 WORK_DIR=$(mktemp -d)
@@ -37,6 +38,24 @@ ssh_guest() {
 : > "$SERIAL_LOG"
 : > "$REPORT"
 
+# Optional: Produktiv-rootfs.tar.gz fuer QEMU-Boot als initramfs umpacken
+INITRD="${IMG_DIR}/rootfs.cpio.gz"
+if [ -n "$PROD_ROOTFS_TAR" ]; then
+  log "Bereite Produktiv-RootFS (${PROD_ROOTFS_TAR}) fuer QEMU (versatilepb) vor..."
+  mkdir -p "${WORK_DIR}/rootfs"
+  tar -xzf "$PROD_ROOTFS_TAR" -C "${WORK_DIR}/rootfs"
+  # Serielle Konsole fuer versatilepb anpassen (DS211j nutzt ttyS0, QEMU nutzt ttyAMA0)
+  if [ -f "${WORK_DIR}/rootfs/etc/inittab" ]; then
+    sed -i 's/ttyS0/ttyAMA0/g' "${WORK_DIR}/rootfs/etc/inittab"
+  fi
+  # /init Symlink fuer initramfs sicherstellen
+  if [ ! -e "${WORK_DIR}/rootfs/init" ]; then
+    ln -sf /sbin/init "${WORK_DIR}/rootfs/init"
+  fi
+  (cd "${WORK_DIR}/rootfs" && find . | cpio -H newc -o --quiet | gzip -1 > "${WORK_DIR}/prod-rootfs.cpio.gz")
+  INITRD="${WORK_DIR}/prod-rootfs.cpio.gz"
+fi
+
 # 1. Zwei virtuelle 64-MB-Festplatten fuer RAID-1-Test erzeugen
 truncate -s 64M "${WORK_DIR}/disk1.img"
 truncate -s 64M "${WORK_DIR}/disk2.img"
@@ -48,7 +67,7 @@ qemu-system-arm \
   -m 128 \
   -kernel "${IMG_DIR}/zImage" \
   -dtb "${IMG_DIR}/versatile-pb.dtb" \
-  -initrd "${IMG_DIR}/rootfs.cpio.gz" \
+  -initrd "${INITRD}" \
   -append "console=ttyAMA0,115200 rdinit=/init" \
   -drive "file=${WORK_DIR}/disk1.img,if=scsi,format=raw" \
   -drive "file=${WORK_DIR}/disk2.img,if=scsi,format=raw" \
@@ -60,11 +79,11 @@ qemu-system-arm \
   -monitor none &
 QEMU_PID=$!
 
-# 2. Warten bis Boot abgeschlossen (Fail-Fast bei Panic/TTY-Fehler)
+# 2. Warten bis Boot abgeschlossen (akzeptiert ds211j-qemu und produktives ds211j)
 log "Warte auf Linux-Boot (max. 120s)..."
 BOOTED=0
 for _ in $(seq 1 60); do
-  if grep -q "ds211j-qemu login:" "$SERIAL_LOG" 2>/dev/null; then
+  if grep -qE "ds211j(-qemu)? login:" "$SERIAL_LOG" 2>/dev/null; then
     BOOTED=1
     break
   fi
