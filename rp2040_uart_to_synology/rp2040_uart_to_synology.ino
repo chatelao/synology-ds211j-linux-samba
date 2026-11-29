@@ -1,58 +1,47 @@
-#include <stdio.h>
-#include "pico/stdlib.h"
-#include "hardware/uart.h"
-#include "hardware/irq.h"
-#include "tusb.h"
+#include <Arduino.h>
 
-#define UART_ID uart0
-#define BAUD_RATE 115200 // Change to 115000 if strictly non-standard
-#define DATA_BITS 8
-#define STOP_BITS 1
-#define PARITY    UART_PARITY_NONE
+// Change to 115000 only if your Synology console strictly requires 115,000 bps.
+static constexpr uint32_t BAUD_RATE = 115200;
+static constexpr uint8_t UART0_TX_PIN = 0; // GP0 -> Synology RX (3.3V TTL)
+static constexpr uint8_t UART0_RX_PIN = 1; // GP1 <- Synology TX (3.3V TTL)
+static constexpr size_t BUF_SIZE = 256;
 
-#define UART_TX_PIN 0
-#define UART_RX_PIN 1
+static uint8_t usb_to_uart_buf[BUF_SIZE];
+static uint8_t uart_to_usb_buf[BUF_SIZE];
 
-int main() {
-    // Initialize TinyUSB CDC
-    tusb_init();
+void setup() {
+  Serial.begin(BAUD_RATE);
 
-    // Initialize UART0
-    uart_init(UART_ID, BAUD_RATE);
-    gpio_set_function(UART_TX_PIN, GPIO_FUNC_UART);
-    gpio_set_function(UART_RX_PIN, GPIO_FUNC_UART);
-    
-    // Disable hardware flow control (CTS/RTS)
-    uart_set_hw_flow(UART_ID, false, false);
-    uart_set_format(UART_ID, DATA_BITS, STOP_BITS, PARITY);
-    uart_set_fifo_enabled(UART_ID, true);
+  Serial1.setTX(UART0_TX_PIN);
+  Serial1.setRX(UART0_RX_PIN);
+  Serial1.setFIFOSize(128);
+  Serial1.begin(BAUD_RATE);
+}
 
-    uint8_t buf[64];
-
-    while (true) {
-        // Service TinyUSB background tasks
-        tud_task();
-
-        // 1. Synology UART -> USB Host
-        if (uart_is_readable(UART_ID) && tud_cdc_connected()) {
-            size_t count = 0;
-            while (uart_is_readable(UART_ID) && count < sizeof(buf)) {
-                buf[count++] = uart_getc(UART_ID);
-            }
-            if (count > 0) {
-                tud_cdc_write(buf, count);
-                tud_cdc_write_flush();
-            }
-        }
-
-        // 2. USB Host -> Synology UART
-        if (tud_cdc_available()) {
-            uint32_t count = tud_cdc_read(buf, sizeof(buf));
-            if (count > 0 && uart_is_writable(UART_ID)) {
-                uart_write_blocking(UART_ID, buf, count);
-            }
-        }
+void loop() {
+  // 1. Synology UART (Serial1) -> USB CDC (Serial)
+  int uart_avail = Serial1.available();
+  if (uart_avail > 0) {
+    size_t to_read = static_cast<size_t>(uart_avail);
+    if (to_read > BUF_SIZE) {
+      to_read = BUF_SIZE;
     }
+    size_t n = Serial1.readBytes(reinterpret_cast<char*>(uart_to_usb_buf), to_read);
+    if (n > 0) {
+      Serial.write(uart_to_usb_buf, n);
+    }
+  }
 
-    return 0;
+  // 2. USB CDC (Serial) -> Synology UART (Serial1)
+  int usb_avail = Serial.available();
+  if (usb_avail > 0) {
+    size_t to_read = static_cast<size_t>(usb_avail);
+    if (to_read > BUF_SIZE) {
+      to_read = BUF_SIZE;
+    }
+    size_t n = Serial.readBytes(reinterpret_cast<char*>(usb_to_uart_buf), to_read);
+    if (n > 0) {
+      Serial1.write(usb_to_uart_buf, n);
+    }
+  }
 }
