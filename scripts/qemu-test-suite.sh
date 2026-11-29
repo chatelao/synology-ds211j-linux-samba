@@ -34,7 +34,7 @@ qemu-system-arm \
   -kernel "${IMG_DIR}/zImage" \
   -dtb "${IMG_DIR}/versatile-pb.dtb" \
   -initrd "${IMG_DIR}/rootfs.cpio.gz" \
-  -append "console=ttyAMA0,115200 root=/dev/ram0 rdinit=/sbin/init" \
+  -append "console=ttyAMA0,115200 rdinit=/init" \
   -drive "file=${WORK_DIR}/disk1.img,if=scsi,format=raw" \
   -drive "file=${WORK_DIR}/disk2.img,if=scsi,format=raw" \
   -netdev "user,id=net0,hostfwd=tcp::10022-:22,hostfwd=tcp::10445-:445,hostfwd=tcp::10873-:873,hostfwd=tcp::12049-:2049,hostfwd=tcp::19100-:9100" \
