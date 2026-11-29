@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       buildroot_version:
-        description: 'Buildroot LTS Version'
-        required: false
-        default: '2024.02.10'
+            description: 'Buildroot LTS Version'
+            required: false
+            default: '2025.02.20'
       skip_prod_build:
         description: 'Nur QEMU-Test bauen (schneller bei Iteration)'
         type: boolean
@@ -18,7 +18,7 @@ on:
         default: false
 
 env:
-  BR_VERSION: ${{ github.event.inputs.buildroot_version || '2024.02.10' }}
+  BR_VERSION: ${{ github.event.inputs.buildroot_version || '2025.02.20' }}
   RCLONE_VERSION: 'v1.68.2'
   # Deterministic Kbuild metadata so kernel objects hit ccache across CI runs
   KBUILD_BUILD_TIMESTAMP: 'Thu Jan 1 00:00:00 UTC 1970'
