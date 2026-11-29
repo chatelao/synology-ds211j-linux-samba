@@ -1,3 +1,8 @@
+# mDNS / Zeroconf (.local Namensaufloesung & SMB-Discovery)
+BR2_PACKAGE_AVAHI=y
+BR2_PACKAGE_AVAHI_DAEMON=y
+BR2_PACKAGE_AVAHI_LIBDNSSD_COMPATIBILITY=y
+
 # Architecture: Marvell Kirkwood 88F6281 (ARMv5TE / arm926t)
 BR2_arm=y
 BR2_arm926t=y
