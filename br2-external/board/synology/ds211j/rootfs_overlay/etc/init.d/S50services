@@ -1,9 +1,9 @@
 #!/bin/sh
-# Startet Firewall, ksmbd, NFSv3, rsyncd und p910nd
+# Startet Firewall, ksmbd, rsyncd und p910nd (NFS laeuft ueber Buildroot S60nfs)
 
 case "$1" in
   start)
-    mkdir -p /srv/data /srv/media /var/run /var/lock /var/log
+    mkdir -p /srv/data /srv/media /var/run /var/lock /var/log /run/nfs
 
     if [ -x /usr/sbin/nft ] && [ -f /etc/nftables.conf ]; then
       /usr/sbin/nft -f /etc/nftables.conf || echo "WARN: nftables load failed"
@@ -11,13 +11,6 @@ case "$1" in
 
     if [ -x /usr/sbin/ksmbd.mountd ]; then
       /usr/sbin/ksmbd.mountd || echo "WARN: ksmbd.mountd failed"
-    fi
-
-    if [ -x /usr/sbin/rpcbind ] && [ -x /usr/sbin/rpc.nfsd ]; then
-      /usr/sbin/rpcbind
-      /usr/sbin/exportfs -ra
-      /usr/sbin/rpc.mountd --no-nfs-version 4
-      /usr/sbin/rpc.nfsd --no-nfs-version 4 2
     fi
 
     if [ -x /usr/bin/rsync ]; then
@@ -34,7 +27,7 @@ case "$1" in
     fi
     ;;
   stop)
-    killall ksmbd.mountd rsync p910nd rpc.mountd 2>/dev/null || true
+    killall ksmbd.mountd rsync p910nd 2>/dev/null || true
     ;;
   *)
     echo "Usage: $0 {start|stop}"
