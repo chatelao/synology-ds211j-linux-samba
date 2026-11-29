@@ -1,0 +1,50 @@
+name: Compile RP2040 Sketch
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Arduino CLI
+        uses: arduino/setup-arduino-cli@v2 #
+
+      - name: Cache Arduino cores and libraries
+        id: cache-arduino
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.arduino15
+            ~/Arduino/libraries
+          key: arduino-rp2040-${{ runner.os }}-${{ hashFiles('.github/workflows/compile-rp2040.yml') }}
+
+      - name: Install rp2040:rp2040 core
+        if: steps.cache-arduino.outputs.cache-hit != 'true'
+        run: |
+          arduino-cli config init
+          arduino-cli config set board_manager.additional_urls https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json
+          arduino-cli core update-index
+          arduino-cli core install rp2040:rp2040
+
+      - name: Compile sketch
+        run: |
+          arduino-cli compile \
+            --fqbn rp2040:rp2040:rpipico \
+            --export-binaries \
+            --warnings all \
+            rp2040_uart_to_synology/rp2040_uart_to_synology.ino #
+
+      - name: Upload compiled firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rp2040-uart-to-synology-firmware
+          path: rp2040_uart_to_synology/build/rp2040.rp2040.rpipico/*.uf2
+          
