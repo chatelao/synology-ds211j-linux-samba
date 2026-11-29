@@ -49,8 +49,13 @@ if [ -n "$PROD_ROOTFS_TAR" ]; then
     sed -i 's/ttyS0/ttyAMA0/g' "${WORK_DIR}/rootfs/etc/inittab"
   fi
   # /init Symlink fuer initramfs sicherstellen
-  if [ ! -e "${WORK_DIR}/rootfs/init" ]; then
-    ln -sf /sbin/init "${WORK_DIR}/rootfs/init"
+if [ ! -e "${WORK_DIR}/rootfs/init" ]; then
+    cat > "${WORK_DIR}/rootfs/init" <<'INIT_EOF'
+#!/bin/sh
+/bin/mount -t devtmpfs devtmpfs /dev
+exec /sbin/init "$@"
+INIT_EOF
+    chmod 0755 "${WORK_DIR}/rootfs/init"
   fi
   (cd "${WORK_DIR}/rootfs" && find . | cpio -H newc -o --quiet | gzip -1 > "${WORK_DIR}/prod-rootfs.cpio.gz")
   INITRD="${WORK_DIR}/prod-rootfs.cpio.gz"
