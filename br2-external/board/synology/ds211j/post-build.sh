@@ -24,3 +24,12 @@ fi
 
 # Test-Marker fuer automatisierte QEMU-Pruefung anlegen
 echo "DS211J_MEDIA_OK" > "${TARGET_DIR}/srv/media/verify.txt"
+
+# DS211j: Appended-DTB uImage bauen (umgeht Buildroot-Bug bei marvell/kirkwood-ds210)
+if [ -n "${BINARIES_DIR:-}" ] && [ -f "${BINARIES_DIR}/zImage" ] && [ -f "${BINARIES_DIR}/kirkwood-ds210.dtb" ]; then
+  cat "${BINARIES_DIR}/zImage" "${BINARIES_DIR}/kirkwood-ds210.dtb" > "${BINARIES_DIR}/zImage.kirkwood-ds210"
+  mkimage -A arm -O linux -T kernel -C none \
+    -a 0x00008000 -e 0x00008000 \
+    -n "Linux-6.6.63" \
+    -d "${BINARIES_DIR}/zImage.kirkwood-ds210" "${BINARIES_DIR}/uImage"
+fi
