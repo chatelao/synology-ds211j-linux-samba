@@ -19,9 +19,8 @@ BR2_TARGET_GENERIC_GETTY_PORT="ttyS0"
 BR2_TARGET_GENERIC_GETTY_BAUDRATE_115200=y
 BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_DS211J_NAS_PATH)/board/synology/ds211j/rootfs_overlay"
 BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_DS211J_NAS_PATH)/board/synology/ds211j/post-build.sh"
-BR2_ROOTFS_POST_IMAGE_SCRIPT="$(BR2_EXTERNAL_DS211J_NAS_PATH)/board/synology/ds211j/post-image.sh"
 
-# Linux 6.6 LTS Kernel (zImage + DTB -> Appended uImage via post-image.sh)
+# Linux 6.6 LTS Kernel (zImage + DTB -> Appended uImage via post-build.sh)
 BR2_LINUX_KERNEL=y
 BR2_LINUX_KERNEL_CUSTOM_VERSION=y
 BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE="6.6.63"
