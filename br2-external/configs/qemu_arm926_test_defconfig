@@ -1,3 +1,8 @@
+# mDNS / Zeroconf (.local Namensaufloesung & SMB-Discovery)
+BR2_PACKAGE_AVAHI=y
+BR2_PACKAGE_AVAHI_DAEMON=y
+BR2_PACKAGE_AVAHI_LIBDNSSD_COMPATIBILITY=y
+
 BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_DEVTMPFS=y
 
 # Identical ARMv5TE + musl ABI as DS211j for binary-exact userland testing in QEMU
