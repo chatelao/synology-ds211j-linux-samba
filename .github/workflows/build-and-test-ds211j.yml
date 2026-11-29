@@ -183,12 +183,14 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Install Buildroot Dependencies
+      - name: Install Buildroot & QEMU Test Dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential bc cpio unzip rsync file wget curl git \
-            libncurses-dev python3 u-boot-tools ccache
+            libncurses-dev python3 u-boot-tools ccache \
+            qemu-system-arm smbclient netcat-openbsd openssh-client \
+            ipxe-qemu            
 
       - name: Restore Buildroot Source Tarball Cache
         id: cache-br-src
@@ -258,6 +260,24 @@ jobs:
         with:
           path: ${{ env.CCACHE_DIR }}
           key: br-ccache-ds211j-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/ds211j_defconfig', 'br2-external/board/synology/ds211j/linux-ds211j.fragment') }}-${{ github.run_id }}
+
+      - name: Produktiv-uImage Header & Appended-DTB verifizieren
+        run: |
+          mkimage -l out-ds211j/images/uImage | tee uimage-info.txt
+          grep -q "Load Address: 00008000" uimage-info.txt
+          grep -q "Entry Point:  00008000" uimage-info.txt
+          python3 -c 'data = open("out-ds211j/images/uImage", "rb").read(); assert b"\xd0\x0d\xfe\xed" in data, "FDT-Magic fehlt in uImage"'
+
+      - name: QEMU-Boot-Kernel herunterladen
+        uses: actions/download-artifact@v4
+        with:
+          name: qemu-boot-kernel
+          path: qemu-kernel
+
+      - name: Produktiv-RootFS in QEMU (128 MB RAM, arm926) testen
+        run: |
+          chmod +x scripts/qemu-test-suite.sh
+          ./scripts/qemu-test-suite.sh "${PWD}/qemu-kernel" "${PWD}/out-ds211j/images/rootfs.tar.gz"
 
       - name: SHA256-Pruefsummen erstellen
         run: |
