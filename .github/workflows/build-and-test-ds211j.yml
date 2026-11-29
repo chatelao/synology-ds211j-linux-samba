@@ -80,10 +80,22 @@ jobs:
             qemu-system-arm smbclient netcat-openbsd openssh-client \
             ipxe-qemu
 
-      - name: Buildroot Source herunterladen
+      - name: Restore Buildroot Source Tarball Cache
+        id: cache-br-src
+        uses: actions/cache@v4
+        with:
+          path: buildroot-${{ env.BR_VERSION }}.tar.xz
+          key: br-src-${{ env.BR_VERSION }}
+
+      - name: Buildroot Source herunterladen & verifizieren
         run: |
-          wget -q "https://buildroot.org/downloads/buildroot-${BR_VERSION}.tar.xz"
-          tar -xf "buildroot-${BR_VERSION}.tar.xz"
+          TARBALL="buildroot-${BR_VERSION}.tar.xz"
+          if [ ! -f "$TARBALL" ]; then
+            wget -q "https://buildroot.org/downloads/${TARBALL}"
+            wget -q "https://buildroot.org/downloads/${TARBALL}.sha256"
+            sha256sum -c "${TARBALL}.sha256"
+          fi
+          tar -xf "$TARBALL"
           mv "buildroot-${BR_VERSION}" buildroot
 
       - name: Restore Buildroot Downloads Cache
@@ -108,6 +120,7 @@ jobs:
         run: chmod +x br2-external/board/synology/ds211j/*.sh
 
       - name: QEMU-Test-Firmware (ARMv5 arm926t + musl) bauen
+        id: build-qemu
         run: |
           ccache -z
           make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-qemu" qemu_arm926_test_defconfig
@@ -117,6 +130,8 @@ jobs:
             BR2_CCACHE_USE_BASEDIR=y \
             -j"$(nproc)"
           ccache -s
+          MISSES=$(ccache --print-stats | awk '$1 == "cache_miss" {print $2}')
+          echo "ccache_misses=${MISSES:-1}" >> "$GITHUB_OUTPUT"
 
       - name: Save Buildroot Downloads Cache (even on failure)
         if: always() && steps.cache-dl-qemu.outputs.cache-hit != 'true'
@@ -126,8 +141,8 @@ jobs:
           path: buildroot/dl
           key: br-dl-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/qemu_arm926_test_defconfig') }}
 
-      - name: Save Kernel & Toolchain ccache (even on failure)
-        if: always()
+      - name: Save Kernel & Toolchain ccache (only on misses)
+        if: always() && steps.build-qemu.outputs.ccache_misses != '0'
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
@@ -166,10 +181,22 @@ jobs:
             build-essential bc cpio unzip rsync file wget curl git \
             libncurses-dev python3 u-boot-tools ccache
 
-      - name: Buildroot Source herunterladen
+      - name: Restore Buildroot Source Tarball Cache
+        id: cache-br-src
+        uses: actions/cache@v4
+        with:
+          path: buildroot-${{ env.BR_VERSION }}.tar.xz
+          key: br-src-${{ env.BR_VERSION }}
+
+      - name: Buildroot Source herunterladen & verifizieren
         run: |
-          wget -q "https://buildroot.org/downloads/buildroot-${BR_VERSION}.tar.xz"
-          tar -xf "buildroot-${BR_VERSION}.tar.xz"
+          TARBALL="buildroot-${BR_VERSION}.tar.xz"
+          if [ ! -f "$TARBALL" ]; then
+            wget -q "https://buildroot.org/downloads/${TARBALL}"
+            wget -q "https://buildroot.org/downloads/${TARBALL}.sha256"
+            sha256sum -c "${TARBALL}.sha256"
+          fi
+          tar -xf "$TARBALL"
           mv "buildroot-${BR_VERSION}" buildroot
 
       - name: Restore Buildroot Downloads Cache
@@ -181,7 +208,7 @@ jobs:
           restore-keys: |
             br-dl-${{ env.BR_VERSION }}-
 
-      - name: Restore Kernel & Toolchain ccache
+      - name: Restore Kernel & Toolchain ccache (isolated from QEMU)
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.CCACHE_DIR }}
@@ -189,9 +216,12 @@ jobs:
           restore-keys: |
             br-ccache-ds211j-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/ds211j_defconfig', 'br2-external/board/synology/ds211j/linux-ds211j.fragment') }}-
             br-ccache-ds211j-${{ env.BR_VERSION }}-
-            br-ccache-qemu-${{ env.BR_VERSION }}-
+
+      - name: Make board scripts executable
+        run: chmod +x br2-external/board/synology/ds211j/*.sh
 
       - name: DS211j Produktiv-Image (uImage + DTB + musl RootFS) bauen
+        id: build-ds211j
         run: |
           ccache -z
           make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-ds211j" ds211j_defconfig
@@ -201,6 +231,8 @@ jobs:
             BR2_CCACHE_USE_BASEDIR=y \
             -j"$(nproc)"
           ccache -s
+          MISSES=$(ccache --print-stats | awk '$1 == "cache_miss" {print $2}')
+          echo "ccache_misses=${MISSES:-1}" >> "$GITHUB_OUTPUT"
 
       - name: Save Buildroot Downloads Cache (even on failure)
         if: always() && steps.cache-dl-ds211j.outputs.cache-hit != 'true'
@@ -210,8 +242,8 @@ jobs:
           path: buildroot/dl
           key: br-dl-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/ds211j_defconfig') }}
 
-      - name: Save Kernel & Toolchain ccache (even on failure)
-        if: always()
+      - name: Save Kernel & Toolchain ccache (only on misses)
+        if: always() && steps.build-ds211j.outputs.ccache_misses != '0'
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
@@ -231,4 +263,4 @@ jobs:
           path: |
             out-ds211j/images/uImage
             out-ds211j/images/rootfs.tar.gz
-            out-ds211j/images/SHA
+            out-ds211j/images/SHA256SUMS.txt
