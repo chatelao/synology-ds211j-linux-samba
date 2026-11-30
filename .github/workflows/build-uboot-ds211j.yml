@@ -74,7 +74,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: br-ccache-uboot-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/' + env.UBOOT_DEFCONFIG, 'br2-external/board/synology/ds211j/uboot-patches/**') }}
+          key: br-ccache-uboot-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/ds211j_uboot_defconfig', 'br2-external/board/synology/ds211j/uboot-patches/**') }}
           restore-keys: |
             br-ccache-uboot-${{ env.BR_VERSION }}-
 
@@ -98,7 +98,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: br-ccache-uboot-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/' + env.UBOOT_DEFCONFIG, 'br2-external/board/synology/ds211j/uboot-patches/**') }}
+          key: br-ccache-uboot-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/ds211j_uboot_defconfig', 'br2-external/board/synology/ds211j/uboot-patches/**') }}
 
       - name: Stage & Verify Kirkwood U-Boot Release Binary
         run: |
