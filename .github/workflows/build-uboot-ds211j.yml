@@ -131,20 +131,23 @@ jobs:
             fi
             sha256sum -c SHA256SUMS.txt
           )
-
+ 
       - name: Sicherstellen, dass Release-U-Boot vorliegt
+        if: ${{ env.BODHI_TARBALL_PATH != '' || env.UBOOT_DEFCONFIG != '' }}
         run: |
           test -f out-uboot/release/u-boot-ds211j.kwb
           test -f out-uboot/release/SHA256SUMS.txt
           (cd out-uboot/release && sha256sum -c SHA256SUMS.txt)
 
       - name: Optionaler QEMU arm926 Smoke-Test
+        if: ${{ env.BODHI_TARBALL_PATH != '' || env.UBOOT_DEFCONFIG != '' }}
         run: |
           if [ -x scripts/qemu-uboot-smoke.sh ]; then
             ./scripts/qemu-uboot-smoke.sh "${PWD}/out-uboot/release/u-boot-ds211j.kwb"
           fi
 
       - name: DS211j U-Boot als Artefakt hochladen
+        if: ${{ env.BODHI_TARBALL_PATH != '' || env.UBOOT_DEFCONFIG != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: ds211j-uboot-kirkwood
