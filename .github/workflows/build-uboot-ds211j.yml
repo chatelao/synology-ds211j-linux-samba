@@ -83,6 +83,12 @@ jobs:
         run: |
           ccache -z
           make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-uboot" "${UBOOT_DEFCONFIG}"
+          make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-uboot" olddefconfig
+          if grep -qE '^BR2_LEGACY_[A-Z0-9_]+=y' out-uboot/.config; then
+            echo "Legacy Kconfig-Optionen in out-uboot/.config gefunden:" >&2
+            grep -E '^BR2_LEGACY' out-uboot/.config >&2
+            exit 1
+          fi
           make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-uboot" \
             BR2_CCACHE=y \
             BR2_CCACHE_DIR="${CCACHE_DIR}" \
