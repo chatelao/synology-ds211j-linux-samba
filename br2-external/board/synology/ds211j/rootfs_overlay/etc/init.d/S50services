@@ -4,8 +4,10 @@ set -eu
 case "${1:-}" in
   start)
     mkdir -p /srv/data /var/run
-    chown nobody:nogroup /srv/data 2>/dev/null || true
+    chmod 0755 /srv
+    chown nobody /srv/data
     chmod 0775 /srv/data
+    ls -ld /srv /srv/data
 
     # 1. Firewall (nftables)
     if command -v nft >/dev/null 2>&1 && [ -f /etc/nftables.conf ]; then
