@@ -221,12 +221,15 @@ log "OK: SMB (ksmbd) Lesen & Schreiben verifiziert."
 
 # 5. rsyncd End-to-End-Test
 log "Teste rsyncd ueber Port 10873..."
-nc -z -w 3 127.0.0.1 10873 || fail_with_log "rsyncd TCP-Port 10873 nicht erreichbar!"
 echo "RSYNC_INTEGRITY_TEST_$(date +%s)" > "${WORK_DIR}/rsync_in.txt"
-rsync -v --port=10873 "${WORK_DIR}/rsync_in.txt" rsync://127.0.0.1/data/rsync_test.txt \
-  || fail_with_log "rsyncd Upload fehlgeschlagen!"
-rsync -v --port=10873 rsync://127.0.0.1/data/rsync_test.txt "${WORK_DIR}/rsync_out.txt" \
-  || fail_with_log "rsyncd Download fehlgeschlagen!"
+if ! RSYNC_OUT=$(rsync -v --port=10873 "${WORK_DIR}/rsync_in.txt" rsync://127.0.0.1/data/rsync_test.txt 2>&1); then
+  log "rsyncd Upload-Ausgabe: ${RSYNC_OUT}"
+  fail_with_log "rsyncd Upload fehlgeschlagen!"
+fi
+if ! RSYNC_OUT=$(rsync -v --port=10873 rsync://127.0.0.1/data/rsync_test.txt "${WORK_DIR}/rsync_out.txt" 2>&1); then
+  log "rsyncd Download-Ausgabe: ${RSYNC_OUT}"
+  fail_with_log "rsyncd Download fehlgeschlagen!"
+fi
 diff -u "${WORK_DIR}/rsync_in.txt" "${WORK_DIR}/rsync_out.txt" \
   || fail_with_log "rsyncd Daten-Diff fehlgeschlagen!"
 log "OK: rsyncd Upload & Download verifiziert."
