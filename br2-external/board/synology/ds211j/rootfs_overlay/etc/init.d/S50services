@@ -1,36 +1,23 @@
 #!/bin/sh
-# Startet Firewall, ksmbd, rsyncd und p910nd (NFS laeuft ueber Buildroot S60nfs)
+set -eu
 
-case "$1" in
+case "${1:-}" in
   start)
-    mkdir -p /srv/data /srv/media /var/run /var/lock /var/log /run/nfs
+    mkdir -p /srv/data /var/run
+    chown nobody:nogroup /srv/data 2>/dev/null || true
+    chmod 0775 /srv/data
 
-    if [ -x /usr/sbin/nft ] && [ -f /etc/nftables.conf ]; then
-      /usr/sbin/nft -f /etc/nftables.conf || echo "WARN: nftables load failed"
-    fi
-
-    if [ -x /usr/sbin/ksmbd.mountd ]; then
-      /usr/sbin/ksmbd.mountd || echo "WARN: ksmbd.mountd failed"
-    fi
-
-    if [ -x /usr/bin/rsync ]; then
-      /usr/bin/rsync --daemon --config=/etc/rsyncd.conf
-    fi
-
-    if [ -x /usr/sbin/p910nd ]; then
-      if [ -e /dev/usb/lp0 ]; then
-        /usr/sbin/p910nd -f /dev/usb/lp0 -b 0
-      else
-        # Fallback fuer QEMU-Test ohne physischen USB-Drucker
-        /usr/sbin/p910nd -f /dev/null 0
-      fi
+    if command -v rsync >/dev/null 2>&1 && [ -f /etc/rsyncd.conf ]; then
+      rsync --daemon --config=/etc/rsyncd.conf
     fi
     ;;
   stop)
-    killall ksmbd.mountd rsync p910nd 2>/dev/null || true
+    if [ -f /var/run/rsyncd.pid ]; then
+      kill "$(cat /var/run/rsyncd.pid)" 2>/dev/null || true
+    fi
     ;;
   *)
-    echo "Usage: $0 {start|stop}"
+    echo "Usage: $0 {start|stop}" >&2
     exit 1
     ;;
 esac
