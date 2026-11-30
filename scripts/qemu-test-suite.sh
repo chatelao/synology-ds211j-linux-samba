@@ -223,9 +223,9 @@ log "OK: SMB (ksmbd) Lesen & Schreiben verifiziert."
 log "Teste rsyncd ueber Port 10873..."
 nc -z -w 3 127.0.0.1 10873 || fail_with_log "rsyncd TCP-Port 10873 nicht erreichbar!"
 echo "RSYNC_INTEGRITY_TEST_$(date +%s)" > "${WORK_DIR}/rsync_in.txt"
-rsync --port=10873 "${WORK_DIR}/rsync_in.txt" rsync://127.0.0.1/data/rsync_test.txt \
+rsync -v --port=10873 "${WORK_DIR}/rsync_in.txt" rsync://127.0.0.1/data/rsync_test.txt \
   || fail_with_log "rsyncd Upload fehlgeschlagen!"
-rsync --port=10873 rsync://127.0.0.1/data/rsync_test.txt "${WORK_DIR}/rsync_out.txt" \
+rsync -v --port=10873 rsync://127.0.0.1/data/rsync_test.txt "${WORK_DIR}/rsync_out.txt" \
   || fail_with_log "rsyncd Download fehlgeschlagen!"
 diff -u "${WORK_DIR}/rsync_in.txt" "${WORK_DIR}/rsync_out.txt" \
   || fail_with_log "rsyncd Daten-Diff fehlgeschlagen!"
