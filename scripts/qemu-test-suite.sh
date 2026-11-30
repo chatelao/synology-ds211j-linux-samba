@@ -114,7 +114,9 @@ else
   fi
 fi
 
-ls -lh "$INITRD" | awk '{print "[QEMU-TEST] Info: Initramfs-Groesse: " $5 " (" $9 ")"}' | tee -a "$REPORT"
+INITRD_BYTES=$(stat -Lc '%s' "$INITRD")
+INITRD_MIB=$(awk -v b="$INITRD_BYTES" 'BEGIN { printf "%.1f MiB", b / 1048576 }')
+log "Info: Initramfs-Groesse: ${INITRD_MIB} (${INITRD_BYTES} bytes, ${INITRD})"
 
 # 1. Zwei virtuelle 64-MB-Festplatten fuer RAID-1-Test erzeugen
 truncate -s 64M "${WORK_DIR}/disk1.img"
