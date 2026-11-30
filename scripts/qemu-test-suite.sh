@@ -76,11 +76,6 @@ ssh_guest() {
 : > "$SERIAL_LOG"
 : > "$REPORT"
 
-# Initramfs fuer QEMU vorbereiten:
-# Bei 128 MB RAM begrenzt Linux das Initramfs-tmpfs auf 50 % (64 MB).
-# Das statische Go-Binary /usr/local/bin/rclone (~60 MB) wuerde das tmpfs
-# beim Entpacken fuellen (ENOSPC) und /usr/sbin/* abschneiden. Auf der
-# realen DS211j liegt rclone auf der Festplatte (0 MB RAM im Leerlauf).
 if [ -n "$PROD_ROOTFS_TAR" ]; then
   log "Bereite Produktiv-RootFS (${PROD_ROOTFS_TAR}) fuer QEMU (versatilepb) vor..."
   mkdir -p "${WORK_DIR}/rootfs"
@@ -88,11 +83,9 @@ if [ -n "$PROD_ROOTFS_TAR" ]; then
     --exclude='./usr/local/bin/rclone' \
     --exclude='usr/local/bin/rclone' \
     -C "${WORK_DIR}/rootfs"
-  # Serielle Konsole fuer versatilepb anpassen (DS211j nutzt ttyS0, QEMU nutzt ttyAMA0)
   if [ -f "${WORK_DIR}/rootfs/etc/inittab" ]; then
     sed -i 's/ttyS0/ttyAMA0/g' "${WORK_DIR}/rootfs/etc/inittab"
   fi
-  # /init fuer initramfs sicherstellen
   if [ ! -e "${WORK_DIR}/rootfs/init" ]; then
     cat > "${WORK_DIR}/rootfs/init" <<'INIT_EOF'
 #!/bin/sh
@@ -153,4 +146,29 @@ log "OK: Linux 6.6 LTS auf ARMv5 (128 MB RAM) erfolgreich gebootet."
 # Kurze Pause fuer S50services
 sleep 5
 
-# 2b. Fail-Fast auf Initramfs-Platzmangel oder Netzwerk-/Daemon
+# 2b. Fail-Fast auf Initramfs-Platzmangel oder schwere Boot-/Daemon-Fehler
+if grep -qE "No space left on device|can't execute '/usr/sbin/(dropbear|rpcbind)'|Slirp: Failed to send packet" "$SERIAL_LOG" 2>/dev/null; then
+  fail_with_log "Kritischer Laufzeit-/Initramfs- oder Netzwerkfehler im Log erkannt!"
+fi
+
+# 3. RAID-1 (mdadm + ext4 + Degraded-Mode + Rebuild) & NFSv3-Loopback via SSH
+if ssh_guest <<< "true" 2>/dev/null; then
+  log "Teste RAID-1 Erstellung, Mount, Ausfall (Degraded) & Rebuild via SSH..."
+  ssh_guest <<'EOF' || fail_with_log "RAID-1-Test im Gast fehlgeschlagen!"
+    test -b /dev/sda && test -b /dev/sdb
+    mdadm --create /dev/md0 --level=1 --raid-devices=2 --metadata=1.2 --force --run /dev/sda /dev/sdb
+    mkfs.ext4 -q -F /dev/md0
+    mkdir -p /srv/data
+    mount /dev/md0 /srv/data
+    chown nobody:nogroup /srv/data
+    chmod 0775 /srv/data
+    grep -q "[UU]" /proc/mdstat
+
+    echo "RAID1_SURVIVAL_TOKEN" > /srv/data/raid_check.txt
+    sync
+    mdadm /dev/md0 --fail /dev/sdb --remove /dev/sdb
+    grep -q "\[U_\]" /proc/mdstat
+    grep -qx "RAID1_SURVIVAL_TOKEN" /srv/data/raid_check.txt
+
+    mdadm /dev/md0 --add
+    
