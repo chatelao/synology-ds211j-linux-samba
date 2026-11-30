@@ -7,17 +7,46 @@ case "${1:-}" in
     chown nobody:nogroup /srv/data 2>/dev/null || true
     chmod 0775 /srv/data
 
+    # 1. Firewall (nftables)
+    if command -v nft >/dev/null 2>&1 && [ -f /etc/nftables.conf ]; then
+      nft -f /etc/nftables.conf || true
+    fi
+
+    # 2. SMB3 (ksmbd)
+    if command -v ksmbd.mountd >/dev/null 2>&1; then
+      ksmbd.mountd
+    fi
+
+    # 3. rsyncd (Port 873)
     if command -v rsync >/dev/null 2>&1 && [ -f /etc/rsyncd.conf ]; then
       rsync --daemon --config=/etc/rsyncd.conf
     fi
+
+    # 4. p910nd Raw-Print-Daemon (Port 9100; Fallback auf /dev/null in QEMU ohne USB-Drucker)
+    if command -v p910nd >/dev/null 2>&1; then
+      if [ -c /dev/usb/lp0 ]; then
+        p910nd -b -f /dev/usb/lp0 0
+      else
+        p910nd -f /dev/null 0
+      fi
+    fi
     ;;
   stop)
+    if command -v ksmbd.control >/dev/null 2>&1; then
+      ksmbd.control --shutdown 2>/dev/null || true
+    fi
     if [ -f /var/run/rsyncd.pid ]; then
       kill "$(cat /var/run/rsyncd.pid)" 2>/dev/null || true
     fi
+    killall p910nd 2>/dev/null || true
+    ;;
+  restart|reload)
+    "$0" stop
+    sleep 1
+    "$0" start
     ;;
   *)
-    echo "Usage: $0 {start|stop}" >&2
+    echo "Usage: $0 {start|stop|restart|reload}" >&2
     exit 1
     ;;
 esac
