@@ -162,7 +162,7 @@ if ssh_guest <<< "true" 2>/dev/null; then
     mount /dev/md0 /srv/data
     chown nobody:nogroup /srv/data
     chmod 0775 /srv/data
-    grep -q "[UU]" /proc/mdstat
+    grep -q "\[UU\]" /proc/mdstat
 
     echo "RAID1_SURVIVAL_TOKEN" > /srv/data/raid_check.txt
     sync
@@ -170,5 +170,23 @@ if ssh_guest <<< "true" 2>/dev/null; then
     grep -q "\[U_\]" /proc/mdstat
     grep -qx "RAID1_SURVIVAL_TOKEN" /srv/data/raid_check.txt
 
-    mdadm /dev/md0 --add
-    
+    mdadm /dev/md0 --add /dev/sdb
+    for _ in $(seq 1 30); do
+      grep -q "\[UU\]" /proc/mdstat && break
+      sleep 1
+    done
+    grep -q "\[UU\]" /proc/mdstat
+EOF
+  log "OK: RAID-1 Erstellung, Degraded-Read und Rebuild [UU] verifiziert."
+
+  log "Teste echten NFSv3-Loopback-Mount im Gast..."
+  ssh_guest <<'EOF' || fail_with_log "NFSv3-Loopback-Mount fehlgeschlagen!"
+    mkdir -p /mnt/nfs_test
+    mount -t nfs -o vers=3,nolock 127.0.0.1:/srv/data /mnt/nfs_test
+    grep -qx "RAID1_SURVIVAL_TOKEN" /mnt/nfs_test/raid_check.txt
+    umount /mnt/nfs_test
+EOF
+  log "OK: NFSv3-Loopback-Mount & Lesen verifiziert."
+else
+  log "WARNUNG: SSH-Login (Port 10022) nicht konfiguriert – RAID-1 & NFSv3-Loopback uebersprungen."
+fi
