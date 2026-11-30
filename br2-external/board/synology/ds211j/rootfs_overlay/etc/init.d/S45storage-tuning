@@ -1,9 +1,17 @@
 #!/bin/sh
 # WD Red 3.0 TB (WD30EFRX CMR) & RAID-1 Runtime Tuning
 
-case "$1" in
+case "${1:-}" in
   start)
     echo "Applying WD30EFRX & RAID-1 storage tuning..."
+
+    # Laufzeit- und Share-Verzeichnis fuer Dienste (ksmbd, rsyncd, nfsd) vorbereiten
+    mkdir -p /var/run /srv/data
+    chmod 0755 /srv
+    chown nobody /srv/data
+    chmod 0775 /srv/data
+    ls -ld /srv /srv/data
+
     for dev in /sys/block/sd*; do
       [ -d "$dev" ] || continue
       name=$(basename "$dev")
