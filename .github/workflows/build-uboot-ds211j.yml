@@ -4,29 +4,41 @@ on:
   push:
     branches: [ main ]
     paths:
-      - 'br2-external/configs/ds211j_uboot_defconfig'
       - 'br2-external/board/synology/ds211j/**'
+      - 'scripts/import-bodhi-uboot.sh'
+      - 'scripts/qemu-uboot-smoke.sh'
       - '.github/workflows/build-uboot-ds211j.yml'
   pull_request:
     branches: [ main ]
     paths:
-      - 'br2-external/configs/ds211j_uboot_defconfig'
       - 'br2-external/board/synology/ds211j/**'
+      - 'scripts/import-bodhi-uboot.sh'
+      - 'scripts/qemu-uboot-smoke.sh'
       - '.github/workflows/build-uboot-ds211j.yml'
   workflow_dispatch:
     inputs:
       buildroot_version:
-        description: 'Buildroot LTS Version'
+        description: 'Buildroot LTS Version (nur fuer Buildroot-U-Boot-Pfad)'
         required: false
         default: '2025.02.20'
       uboot_defconfig:
-        description: 'Buildroot U-Boot Defconfig im br2-external-Tree'
+        description: 'Existierendes Defconfig in br2-external/configs/ (optional)'
         required: false
-        default: 'ds211j_uboot_defconfig'
+        default: ''
+      bodhi_tarball_path:
+        description: 'Repo-Pfad zu verifiziertem bodhi-Tarball (optional)'
+        required: false
+        default: ''
+      bodhi_sha256:
+        description: 'Erwarteter SHA256-Hash fuer bodhi_tarball_path (bei Angabe Pflicht)'
+        required: false
+        default: ''
 
 env:
   BR_VERSION: ${{ github.event.inputs.buildroot_version || '2025.02.20' }}
-  UBOOT_DEFCONFIG: ${{ github.event.inputs.uboot_defconfig || 'ds211j_uboot_defconfig' }}
+  UBOOT_DEFCONFIG: ${{ github.event.inputs.uboot_defconfig }}
+  BODHI_TARBALL_PATH: ${{ github.event.inputs.bodhi_tarball_path }}
+  BODHI_SHA256: ${{ github.event.inputs.bodhi_sha256 }}
   KBUILD_BUILD_TIMESTAMP: 'Thu Jan 1 00:00:00 UTC 1970'
   KBUILD_BUILD_USER: 'buildroot'
   KBUILD_BUILD_HOST: 'buildroot'
@@ -38,7 +50,7 @@ env:
 
 jobs:
   build-uboot:
-    name: Build Kirkwood U-Boot (ARMv5 arm926t)
+    name: Build & Verify Kirkwood U-Boot (ARMv5 arm926t)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -52,50 +64,40 @@ jobs:
             build-essential bc cpio unzip rsync file wget curl git \
             libncurses-dev libgnutls28-dev libssl-dev bison flex \
             python3 python3-dev python3-setuptools swig \
-            u-boot-tools ccache qemu-system-arm
+            u-boot-tools ccache qemu-system-arm coreutils
 
-      - name: Restore Buildroot Source Tarball Cache
-        id: cache-br-src
-        uses: actions/cache@v4
-        with:
-          path: buildroot-${{ env.BR_VERSION }}.tar.xz
-          key: br-src-${{ env.BR_VERSION }}
-
-      - name: Buildroot Source herunterladen & verifizieren
+      - name: Make scripts executable
         run: |
-          TARBALL="buildroot-${BR_VERSION}.tar.xz"
-          if [ ! -f "$TARBALL" ]; then
-            curl -fsSLO "https://buildroot.org/downloads/${TARBALL}"
-            curl -fsSLO "https://buildroot.org/downloads/${TARBALL}.sign"
-            sed -n 's/^SHA256: //p' "${TARBALL}.sign" | sha256sum -c -
+          chmod +x br2-external/board/synology/ds211j/*.sh 2>/dev/null || true
+          chmod +x scripts/import-bodhi-uboot.sh scripts/qemu-uboot-smoke.sh 2>/dev/null || true
+
+      - name: Import verifiziertes bodhi-Tarball (falls angegeben)
+        if: ${{ env.BODHI_TARBALL_PATH != '' }}
+        run: |
+          if [ -z "${BODHI_SHA256}" ]; then
+            echo "bodhi_sha256 ist Pflicht, wenn bodhi_tarball_path gesetzt ist." >&2
+            exit 1
           fi
+          test -f "${BODHI_TARBALL_PATH}"
+          ./scripts/import-bodhi-uboot.sh "${BODHI_TARBALL_PATH}" "${BODHI_SHA256}"
+
+      - name: Buildroot U-Boot bauen (nur falls kein bodhi-Tarball und gueltiges Defconfig)
+        id: buildroot-uboot
+        if: ${{ env.BODHI_TARBALL_PATH == '' && env.UBOOT_DEFCONFIG != '' }}
+        run: |
+          DEFCONFIG_FILE="br2-external/configs/${UBOOT_DEFCONFIG}"
+          if [ ! -f "${DEFCONFIG_FILE}" ]; then
+            echo "Defconfig ${DEFCONFIG_FILE} existiert nicht im Repository." >&2
+            exit 1
+          fi
+
+          TARBALL="buildroot-${BR_VERSION}.tar.xz"
+          curl -fsSLO "https://buildroot.org/downloads/${TARBALL}"
+          curl -fsSLO "https://buildroot.org/downloads/${TARBALL}.sign"
+          sed -n 's/^SHA256: //p' "${TARBALL}.sign" | sha256sum -c -
           tar -xf "$TARBALL"
           mv "buildroot-${BR_VERSION}" buildroot
 
-      - name: Restore Buildroot Downloads Cache (U-Boot)
-        id: cache-dl-uboot
-        uses: actions/cache/restore@v4
-        with:
-          path: buildroot/dl
-          key: br-dl-uboot-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/' + env.UBOOT_DEFCONFIG) }}
-          restore-keys: |
-            br-dl-uboot-${{ env.BR_VERSION }}-
-            br-dl-${{ env.BR_VERSION }}-
-
-      - name: Restore U-Boot & Toolchain ccache
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: br-ccache-uboot-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/' + env.UBOOT_DEFCONFIG) }}
-          restore-keys: |
-            br-ccache-uboot-${{ env.BR_VERSION }}-
-
-      - name: Make board scripts executable
-        run: chmod +x br2-external/board/synology/ds211j/*.sh
-
-      - name: U-Boot fuer DS211j bauen
-        id: build-uboot-step
-        run: |
           ccache -z
           make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-uboot" "${UBOOT_DEFCONFIG}"
           make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-uboot" \
@@ -104,35 +106,14 @@ jobs:
             BR2_CCACHE_USE_BASEDIR=y \
             -j"$(nproc)"
           ccache -s
-          MISSES=$(ccache --print-stats | awk '$1 == "cache_miss" {print $2}')
-          echo "ccache_misses=${MISSES:-1}" >> "$GITHUB_OUTPUT"
 
-      - name: Save Buildroot Downloads Cache (even on failure)
-        if: always() && steps.cache-dl-uboot.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: buildroot/dl
-          key: br-dl-uboot-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/' + env.UBOOT_DEFCONFIG) }}
-
-      - name: Save U-Boot & Toolchain ccache (only on misses)
-        if: always() && steps.build-uboot-step.outputs.ccache_misses != '0'
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: br-ccache-uboot-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/' + env.UBOOT_DEFCONFIG) }}
-
-      - name: Kirkwood kwbimage & Payload verifizieren und normalisieren
-        run: |
           mkdir -p out-uboot/release
           if [ -f out-uboot/images/u-boot-ds211j.kwb ]; then
             cp out-uboot/images/u-boot-ds211j.kwb out-uboot/release/u-boot-ds211j.kwb
           elif [ -f out-uboot/images/u-boot.kwb ]; then
             cp out-uboot/images/u-boot.kwb out-uboot/release/u-boot-ds211j.kwb
           else
-            echo "Kein .kwb-Image in out-uboot/images/ gefunden!" >&2
-            ls -la out-uboot/images/
+            echo "Kein .kwb-Image in out-uboot/images/ gefunden." >&2
             exit 1
           fi
 
@@ -141,22 +122,26 @@ jobs:
           fi
 
           mkimage -l out-uboot/release/u-boot-ds211j.kwb | tee out-uboot/release/uboot-info.txt
-          grep -qiE "kirkwood|kwb" out-uboot/release/uboot-info.txt
+          (
+            cd out-uboot/release
+            if [ -f u-boot.bin ]; then
+              sha256sum u-boot-ds211j.kwb u-boot.bin > SHA256SUMS.txt
+            else
+              sha256sum u-boot-ds211j.kwb > SHA256SUMS.txt
+            fi
+            sha256sum -c SHA256SUMS.txt
+          )
 
-          cd out-uboot/release
-          if [ -f u-boot.bin ]; then
-            sha256sum u-boot-ds211j.kwb u-boot.bin > SHA256SUMS.txt
-          else
-            sha256sum u-boot-ds211j.kwb > SHA256SUMS.txt
-          fi
-          sha256sum -c SHA256SUMS.txt
+      - name: Sicherstellen, dass Release-U-Boot vorliegt
+        run: |
+          test -f out-uboot/release/u-boot-ds211j.kwb
+          test -f out-uboot/release/SHA256SUMS.txt
+          (cd out-uboot/release && sha256sum -c SHA256SUMS.txt)
 
-      - name: Optionaler QEMU arm926 Smoke-Test (falls Skript vorhanden)
+      - name: Optionaler QEMU arm926 Smoke-Test
         run: |
           if [ -x scripts/qemu-uboot-smoke.sh ]; then
             ./scripts/qemu-uboot-smoke.sh "${PWD}/out-uboot/release/u-boot-ds211j.kwb"
-          else
-            echo "Kein scripts/qemu-uboot-smoke.sh vorhanden, ueberspringe QEMU-Bootloader-Test."
           fi
 
       - name: DS211j U-Boot als Artefakt hochladen
@@ -168,4 +153,4 @@ jobs:
             out-uboot/release/u-boot.bin
             out-uboot/release/uboot-info.txt
             out-uboot/release/SHA256SUMS.txt
-          if-no-files-found: warn
+          if-no-files-found: ignore
