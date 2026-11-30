@@ -18,7 +18,7 @@ cleanup() {
 trap cleanup EXIT
 
 log() {
-  echo "[QEMU-TEST] $*" \vert{} tee -a "$REPORT"
+  echo "[QEMU-TEST] $*" | tee -a "$REPORT"
 }
 
 fail_with_log() {
@@ -98,7 +98,7 @@ INIT_EOF
   INITRD="${WORK_DIR}/prod-rootfs.cpio.gz"
 else
   INITRD="${WORK_DIR}/qemu-rootfs.cpio.gz"
-  strip_rclone_from_cpio "${IMG_DIR}/rootfs.cpio.gz" "$INITRD" \vert{} tee -a "$REPORT"
+  strip_rclone_from_cpio "${IMG_DIR}/rootfs.cpio.gz" "$INITRD" | tee -a "$REPORT"
 fi
 
 # 1. Zwei virtuelle 64-MB-Festplatten fuer RAID-1-Test erzeugen
@@ -190,3 +190,36 @@ EOF
 else
   log "WARNUNG: SSH-Login (Port 10022) nicht konfiguriert – RAID-1 & NFSv3-Loopback uebersprungen."
 fi
+
+# 4. SMB3 (ksmbd) End-to-End-Test (Upload -> Download -> diff)
+log "Teste SMB (ksmbd) ueber Port 10445..."
+echo "SMB_INTEGRITY_TEST_$(date +%s)" > "${WORK_DIR}/smb_in.txt"
+smbclient //127.0.0.1/data -p 10445 -U "" -N -c "put ${WORK_DIR}/smb_in.txt smb_test.txt" \
+  || fail_with_log "SMB Upload (put) fehlgeschlagen!"
+smbclient //127.0.0.1/data -p 10445 -U "" -N -c "get smb_test.txt ${WORK_DIR}/smb_out.txt" \
+  || fail_with_log "SMB Download (get) fehlgeschlagen!"
+diff -u "${WORK_DIR}/smb_in.txt" "${WORK_DIR}/smb_out.txt"
+log "OK: SMB (ksmbd) Lesen & Schreiben verifiziert."
+
+# 5. rsyncd End-to-End-Test
+log "Teste rsyncd ueber Port 10873..."
+echo "RSYNC_INTEGRITY_TEST_$(date +%s)" > "${WORK_DIR}/rsync_in.txt"
+rsync --port=10873 "${WORK_DIR}/rsync_in.txt" rsync://127.0.0.1/data/rsync_test.txt \
+  || fail_with_log "rsyncd Upload fehlgeschlagen!"
+rsync --port=10873 rsync://127.0.0.1/data/rsync_test.txt "${WORK_DIR}/rsync_out.txt" \
+  || fail_with_log "rsyncd Download fehlgeschlagen!"
+diff -u "${WORK_DIR}/rsync_in.txt" "${WORK_DIR}/rsync_out.txt"
+log "OK: rsyncd Upload & Download verifiziert."
+
+# 6. p910nd Raw-Print-Socket (Port 9100)
+log "Teste p910nd Raw-Print-Socket ueber Port 19100..."
+printf '\033%%-12345X@PJL INFO ID\r\n\033%%-12345X' | nc -w 3 127.0.0.1 19100
+log "OK: p910nd nimmt Raw-Druckdaten entgegen."
+
+# 7. Pruefung auf Kernel-OOM oder Panics im seriellen Log
+if grep -qiE "Out of memory|Kernel panic|Call Trace" "$SERIAL_LOG"; then
+  fail_with_log "Kritische Kernel-Meldung (OOM/Panic) im seriellen Log gefunden!"
+fi
+log "OK: Keine OOM-Kills oder Kernel-Panics bei 128 MB RAM."
+
+log "ALLE QEMU-TESTS ERFOLGREICH BESTANDEN."
