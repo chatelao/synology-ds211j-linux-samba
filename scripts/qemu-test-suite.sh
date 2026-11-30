@@ -23,7 +23,14 @@ log() {
 
 fail_with_log() {
   log "FEHLER: $*"
-  tail -n 60 "$SERIAL_LOG" || true
+  if [ -s "$SERIAL_LOG" ]; then
+    echo "--- Letzte 60 Zeilen von $SERIAL_LOG ---"
+    tail -n 60 "$SERIAL_LOG" || true
+  fi
+  if [ -s "$REPORT" ]; then
+    echo "--- Bisheriger Test-Report ($REPORT) ---"
+    cat "$REPORT" || true
+  fi
   exit 1
 }
 
@@ -82,7 +89,8 @@ if [ -n "$PROD_ROOTFS_TAR" ]; then
   tar -xzf "$PROD_ROOTFS_TAR" \
     --exclude='./usr/local/bin/rclone' \
     --exclude='usr/local/bin/rclone' \
-    -C "${WORK_DIR}/rootfs"
+    -C "${WORK_DIR}/rootfs" \
+    || fail_with_log "Entpacken von ${PROD_ROOTFS_TAR} fehlgeschlagen!"
   if [ -f "${WORK_DIR}/rootfs/etc/inittab" ]; then
     sed -i 's/ttyS0/ttyAMA0/g' "${WORK_DIR}/rootfs/etc/inittab"
   fi
@@ -94,12 +102,19 @@ exec /sbin/init "$@"
 INIT_EOF
     chmod 0755 "${WORK_DIR}/rootfs/init"
   fi
-  (cd "${WORK_DIR}/rootfs" && find . | cpio -H newc -o --quiet | gzip -1 > "${WORK_DIR}/prod-rootfs.cpio.gz")
+  (cd "${WORK_DIR}/rootfs" && find . | cpio -H newc -o --quiet | gzip -1 > "${WORK_DIR}/prod-rootfs.cpio.gz") \
+    || fail_with_log "Erzeugen von prod-rootfs.cpio.gz fehlgeschlagen!"
   INITRD="${WORK_DIR}/prod-rootfs.cpio.gz"
 else
   INITRD="${WORK_DIR}/qemu-rootfs.cpio.gz"
-  strip_rclone_from_cpio "${IMG_DIR}/rootfs.cpio.gz" "$INITRD" | tee -a "$REPORT"
+  CPIO_MSG=$(strip_rclone_from_cpio "${IMG_DIR}/rootfs.cpio.gz" "$INITRD") \
+    || fail_with_log "strip_rclone_from_cpio fehlgeschlagen!"
+  if [ -n "$CPIO_MSG" ]; then
+    log "${CPIO_MSG#\[QEMU-TEST\] }"
+  fi
 fi
+
+ls -lh "$INITRD" | awk '{print "[QEMU-TEST] Info: Initramfs-Groesse: " $5 " (" $9 ")"}' | tee -a "$REPORT"
 
 # 1. Zwei virtuelle 64-MB-Festplatten fuer RAID-1-Test erzeugen
 truncate -s 64M "${WORK_DIR}/disk1.img"
@@ -198,22 +213,26 @@ smbclient //127.0.0.1/data -p 10445 -U "" -N -c "put ${WORK_DIR}/smb_in.txt smb_
   || fail_with_log "SMB Upload (put) fehlgeschlagen!"
 smbclient //127.0.0.1/data -p 10445 -U "" -N -c "get smb_test.txt ${WORK_DIR}/smb_out.txt" \
   || fail_with_log "SMB Download (get) fehlgeschlagen!"
-diff -u "${WORK_DIR}/smb_in.txt" "${WORK_DIR}/smb_out.txt"
+diff -u "${WORK_DIR}/smb_in.txt" "${WORK_DIR}/smb_out.txt" \
+  || fail_with_log "SMB Daten-Diff fehlgeschlagen!"
 log "OK: SMB (ksmbd) Lesen & Schreiben verifiziert."
 
 # 5. rsyncd End-to-End-Test
 log "Teste rsyncd ueber Port 10873..."
+nc -z -w 3 127.0.0.1 10873 || fail_with_log "rsyncd TCP-Port 10873 nicht erreichbar!"
 echo "RSYNC_INTEGRITY_TEST_$(date +%s)" > "${WORK_DIR}/rsync_in.txt"
 rsync --port=10873 "${WORK_DIR}/rsync_in.txt" rsync://127.0.0.1/data/rsync_test.txt \
   || fail_with_log "rsyncd Upload fehlgeschlagen!"
 rsync --port=10873 rsync://127.0.0.1/data/rsync_test.txt "${WORK_DIR}/rsync_out.txt" \
   || fail_with_log "rsyncd Download fehlgeschlagen!"
-diff -u "${WORK_DIR}/rsync_in.txt" "${WORK_DIR}/rsync_out.txt"
+diff -u "${WORK_DIR}/rsync_in.txt" "${WORK_DIR}/rsync_out.txt" \
+  || fail_with_log "rsyncd Daten-Diff fehlgeschlagen!"
 log "OK: rsyncd Upload & Download verifiziert."
 
 # 6. p910nd Raw-Print-Socket (Port 9100)
 log "Teste p910nd Raw-Print-Socket ueber Port 19100..."
-printf '\033%%-12345X@PJL INFO ID\r\n\033%%-12345X' | nc -w 3 127.0.0.1 19100
+printf '\033%%-12345X@PJL INFO ID\r\n\033%%-12345X' | nc -w 3 127.0.0.1 19100 \
+  || fail_with_log "p910nd Raw-Print-Socket (Port 19100) fehlgeschlagen!"
 log "OK: p910nd nimmt Raw-Druckdaten entgegen."
 
 # 7. Pruefung auf Kernel-OOM oder Panics im seriellen Log
