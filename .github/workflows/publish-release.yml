@@ -10,8 +10,12 @@ on:
         description: 'Existing or new Git tag to publish to (e.g., v1.0.0)'
         required: true
         type: string
-      run_id:
-        description: 'Workflow run ID of "Build DS211j Firmware & Test in QEMU" (optional; defaults to latest on main)'
+      firmware_run_id:
+        description: 'Run ID of "Build DS211j Firmware & Test in QEMU" (optional; defaults to latest on main with artifact)'
+        required: false
+        type: string
+      uboot_run_id:
+        description: 'Run ID of "Build DS211j U-Boot Bootloader" (optional; defaults to latest on main with artifact)'
         required: false
         type: string
       prerelease:
@@ -37,17 +41,20 @@ jobs:
       - name: Install Verification Tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends u-boot-tools coreutils jq
+          sudo apt-get install -y --no-install-recommends u-boot-tools coreutils jq python3
 
-      - name: Resolve Target Tag & Source Run
+      - name: Resolve Target Tag & Source Runs
         id: meta
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_TAG: ${{ inputs.release_tag }}
-          INPUT_RUN_ID: ${{ inputs.run_id }}
+          INPUT_FW_RUN_ID: ${{ inputs.firmware_run_id }}
+          INPUT_UBOOT_RUN_ID: ${{ inputs.uboot_run_id }}
         run: |
+          set -euo pipefail
+
           if [ "$EVENT_NAME" = "push" ]; then
             TAG="$REF_NAME"
           else
@@ -55,38 +62,78 @@ jobs:
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
-          if [ -n "$INPUT_RUN_ID" ]; then
-            RUN_ID="$INPUT_RUN_ID"
-          else
-            RUN_ID=$(gh run list \
+          resolve_run_with_artifact() {
+            local workflow_name="$1"
+            local artifact_name="$2"
+            local explicit_id="$3"
+
+            if [ -n "$explicit_id" ]; then
+              echo "$explicit_id"
+              return 0
+            fi
+
+            local candidates
+            candidates=$(gh run list \
               --repo "${{ github.repository }}" \
-              --workflow "Build DS211j Firmware & Test in QEMU" \
+              --workflow "$workflow_name" \
               --branch "main" \
               --status "success" \
-              --limit 1 \
+              --limit 10 \
               --json databaseId \
-              --jq '.[0].databaseId // empty')
-          fi
+              --jq '.[].databaseId')
 
-          if [ -z "$RUN_ID" ]; then
-            echo "No successful build run found for 'Build DS211j Firmware & Test in QEMU'." >&2
-            exit 1
-          fi
-          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+            for id in $candidates; do
+              if gh api "repos/${{ github.repository }}/actions/runs/${id}/artifacts" \
+                --jq ".artifacts[] | select(.name == \"${artifact_name}\" and .expired == false) | .id" | grep -q .; then
+                echo "$id"
+                return 0
+              fi
+            done
+            return 1
+          }
 
-      - name: Download Firmware & U-Boot Artifacts
+          FW_RUN_ID=$(resolve_run_with_artifact \
+            "Build DS211j Firmware & Test in QEMU" \
+            "ds211j-firmware-linux66-musl" \
+            "$INPUT_FW_RUN_ID") || {
+              echo "ERROR: Kein erfolgreicher Firmware-Run mit nicht-abgelaufenem Artefakt 'ds211j-firmware-linux66-musl' gefunden." >&2
+              exit 1
+            }
+
+          UBOOT_RUN_ID=$(resolve_run_with_artifact \
+            "Build DS211j U-Boot Bootloader" \
+            "ds211j-uboot-kirkwood" \
+            "$INPUT_UBOOT_RUN_ID") || {
+              echo "ERROR: Kein erfolgreicher U-Boot-Run mit nicht-abgelaufenem Artefakt 'ds211j-uboot-kirkwood' gefunden." >&2
+              exit 1
+            }
+
+          echo "firmware_run_id=$FW_RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "uboot_run_id=$UBOOT_RUN_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Download Firmware Artifact (Kernel + RootFS)
         uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
-          run-id: ${{ steps.meta.outputs.run_id }}
-          pattern: ds211j-*
-          path: release-staging
+          run-id: ${{ steps.meta.outputs.firmware_run_id }}
+          name: ds211j-firmware-linux66-musl
+          path: release-staging/firmware
+
+      - name: Download U-Boot Artifact
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ steps.meta.outputs.uboot_run_id }}
+          name: ds211j-uboot-kirkwood
+          path: release-staging/uboot
 
       - name: Stage & Verify Release Assets
         run: |
           chmod +x scripts/stage-release-assets.sh
           ./scripts/stage-release-assets.sh release-staging release-assets
+          ls -lh release-assets
 
       - name: Publish GitHub Release Assets
         uses: softprops/action-gh-release@v3
@@ -96,9 +143,9 @@ jobs:
           prerelease: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease || contains(steps.meta.outputs.tag, '-') }}
           generate_release_notes: true
           fail_on_unmatched_files: true
-          working_directory: release-assets
           files: |
-            uImage
-            rootfs.tar.gz
-            u-boot-ds211j.kwb
-            SHA256SUMS.txt
+            release-assets/uImage
+            release-assets/rootfs.tar.gz
+            release-assets/u-boot-ds211j.kwb
+            release-assets/u-boot-chainload.uImage
+            release-assets/SHA256SUMS.txt
