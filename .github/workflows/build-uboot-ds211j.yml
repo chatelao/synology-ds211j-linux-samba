@@ -92,7 +92,7 @@ jobs:
             BR2_CCACHE=y \
             BR2_CCACHE_DIR="${CCACHE_DIR}" \
             BR2_CCACHE_USE_BASEDIR=y \
-            -j"$(nproc)"
+            BR2_JLEVEL="$(nproc)"
           ccache -s
           MISSES=$(ccache --print-stats | awk '$1 == "cache_miss" {print $2}')
           echo "ccache_misses=${MISSES:-1}" >> "$GITHUB_OUTPUT"
@@ -119,16 +119,31 @@ jobs:
 
           if [ -f out-uboot/images/u-boot.bin ]; then
             cp out-uboot/images/u-boot.bin out-uboot/release/u-boot.bin
+            TEXT_BASE=$(sed -n 's/^CONFIG_TEXT_BASE=\(0x[0-9a-fA-F]\+\)/\1/p' out-uboot/build/uboot-*/.config | head -n 1)
+            TEXT_BASE="${TEXT_BASE:-0x00600000}"
+            mkimage -A arm -O linux -T kernel -C none \
+              -a "${TEXT_BASE}" -e "${TEXT_BASE}" \
+              -n "U-Boot-2025.04-DS109-Chainload" \
+              -d out-uboot/release/u-boot.bin \
+              out-uboot/release/u-boot-chainload.uImage
           fi
 
-          mkimage -l out-uboot/release/u-boot-ds211j.kwb | tee out-uboot/release/uboot-info.txt
+          {
+            echo "=== KWB Image ==="
+            mkimage -l out-uboot/release/u-boot-ds211j.kwb
+            if [ -f out-uboot/release/u-boot-chainload.uImage ]; then
+              echo ""
+              echo "=== Chainload uImage ==="
+              mkimage -l out-uboot/release/u-boot-chainload.uImage
+            fi
+          } | tee out-uboot/release/uboot-info.txt
+
           (
             cd out-uboot/release
-            if [ -f u-boot.bin ]; then
-              sha256sum u-boot-ds211j.kwb u-boot.bin > SHA256SUMS.txt
-            else
-              sha256sum u-boot-ds211j.kwb > SHA256SUMS.txt
-            fi
+            FILES="u-boot-ds211j.kwb"
+            [ -f u-boot.bin ] && FILES="${FILES} u-boot.bin"
+            [ -f u-boot-chainload.uImage ] && FILES="${FILES} u-boot-chainload.uImage"
+            sha256sum ${FILES} > SHA256SUMS.txt
             sha256sum -c SHA256SUMS.txt
           )
 
@@ -145,6 +160,7 @@ jobs:
           path: |
             out-uboot/release/u-boot-ds211j.kwb
             out-uboot/release/u-boot.bin
+            out-uboot/release/u-boot-chainload.uImage
             out-uboot/release/uboot-info.txt
             out-uboot/release/SHA256SUMS.txt
           if-no-files-found: ignore
