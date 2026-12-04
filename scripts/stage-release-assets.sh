@@ -1,35 +1,38 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-STAGING_DIR="${1:-release-staging}"
-OUT_DIR="${2:-release-assets}"
+STAGING_DIR="${1:?Usage: $0 <staging_dir> <output_dir>}"
+OUTPUT_DIR="${2:?Usage: $0 <staging_dir> <output_dir>}"
 
-FW_DIR="${STAGING_DIR}/ds211j-firmware-linux66-musl"
-UBOOT_DIR="${STAGING_DIR}/ds211j-uboot-kirkwood"
+FW_DIR="${STAGING_DIR}/firmware"
+UBOOT_DIR="${STAGING_DIR}/uboot"
 
-test -f "${FW_DIR}/uImage"
-test -f "${FW_DIR}/rootfs.tar.gz"
-test -f "${UBOOT_DIR}/u-boot-ds211j.kwb"
+rm -rf "$OUTPUT_DIR"
+mkdir -p "$OUTPUT_DIR"
 
-mkdir -p "${OUT_DIR}"
-cp "${FW_DIR}/uImage" "${OUT_DIR}/uImage"
-cp "${FW_DIR}/rootfs.tar.gz" "${OUT_DIR}/rootfs.tar.gz"
-cp "${UBOOT_DIR}/u-boot-ds211j.kwb" "${OUT_DIR}/u-boot-ds211j.kwb"
+# 1. Integrität der vorgelagerten Build-Artefakte gegen deren SHA256SUMS.txt prüfen
+(cd "$FW_DIR" && sha256sum -c SHA256SUMS.txt)
+(cd "$UBOOT_DIR" && sha256sum -c SHA256SUMS.txt)
 
-if [ -f "${UBOOT_DIR}/u-boot.bin" ]; then
-  cp "${UBOOT_DIR}/u-boot.bin" "${OUT_DIR}/u-boot.bin"
+# 2. Exakte Ziel-Assets übernehmen
+cp -f "$FW_DIR/uImage"                    "$OUTPUT_DIR/uImage"
+cp -f "$FW_DIR/rootfs.tar.gz"             "$OUTPUT_DIR/rootfs.tar.gz"
+cp -f "$UBOOT_DIR/u-boot-ds211j.kwb"      "$OUTPUT_DIR/u-boot-ds211j.kwb"
+if [ -f "$UBOOT_DIR/u-boot-chainload.uImage" ]; then
+  cp -f "$UBOOT_DIR/u-boot-chainload.uImage" "$OUTPUT_DIR/u-boot-chainload.uImage"
 fi
 
-if command -v mkimage >/dev/null 2>&1; then
-  mkimage -l "${OUT_DIR}/u-boot-ds211j.kwb" | tee "${OUT_DIR}/uboot-info.txt"
-fi
+# 3. Format- & Architektur-Verifikation
+mkimage -l "$OUTPUT_DIR/uImage" | grep -q "Load Address: 00008000"
+python3 -c 'data = open("'"$OUTPUT_DIR"'/uImage", "rb").read(); assert b"\xd0\x0d\xfe\xed" in data, "FDT-Magic fehlt"'
+mkimage -T kwbimage -l "$OUTPUT_DIR/u-boot-ds211j.kwb" >/dev/null
+tar -tzf "$OUTPUT_DIR/rootfs.tar.gz" >/dev/null
 
+# 4. Konsolidierte Release-SHA256SUMS.txt erzeugen
 (
-  cd "${OUT_DIR}"
-  if [ -f "u-boot.bin" ]; then
-    sha256sum uImage rootfs.tar.gz u-boot-ds211j.kwb u-boot.bin > SHA256SUMS.txt
-  else
-    sha256sum uImage rootfs.tar.gz u-boot-ds211j.kwb > SHA256SUMS.txt
-  fi
+  cd "$OUTPUT_DIR"
+  ASSETS="uImage rootfs.tar.gz u-boot-ds211j.kwb"
+  [ -f u-boot-chainload.uImage ] && ASSETS="$ASSETS u-boot-chainload.uImage"
+  sha256sum $ASSETS > SHA256SUMS.txt
   sha256sum -c SHA256SUMS.txt
 )
