@@ -7,6 +7,8 @@ SERIAL_LOG="qemu-serial.log"
 REPORT="qemu-test-report.txt"
 WORK_DIR=$(mktemp -d)
 SSH_KEY="${QEMU_SSH_KEY:-}"
+SKIP_SSH_TESTS="${QEMU_SKIP_SSH_TESTS:-0}"
+SSH_PUB_KEY=""
 
 cleanup() {
   if [ -n "${QEMU_PID:-}" ] && kill -0 "$QEMU_PID" 2>/dev/null; then
@@ -34,16 +36,44 @@ fail_with_log() {
   exit 1
 }
 
-strip_rclone_from_cpio() {
+prepare_qemu_cpio() {
   local src="$1"
   local dst="$2"
-  python3 - "$src" "$dst" <<'PYEOF'
+  local pubkey_file="${3:-}"
+  python3 - "$src" "$dst" "$pubkey_file" <<'PYEOF'
 import gzip
 import sys
 
-src, dst = sys.argv[1], sys.argv[2]
-skip = {"usr/local/bin/rclone", "./usr/local/bin/rclone"}
-skipped = False
+src, dst, pubkey_path = sys.argv[1], sys.argv[2], sys.argv[3]
+skip_exact = {
+    "usr/local/bin/rclone",
+    "./usr/local/bin/rclone",
+    "root/.ssh",
+    "./root/.ssh",
+    "root/.ssh/authorized_keys",
+    "./root/.ssh/authorized_keys",
+}
+skipped_rclone = False
+seen_root = False
+prefix = ""
+max_ino = 1
+
+
+def write_newc_entry(fout, name_str, mode, uid, gid, nlink, ino, data_bytes):
+    name_bytes = name_str.encode("utf-8") + b"\x00"
+    namesize = len(name_bytes)
+    filesize = len(data_bytes)
+    hdr = (
+        f"070701{ino:08x}{mode:08x}{uid:08x}{gid:08x}"
+        f"{nlink:08x}{0:08x}{filesize:08x}"
+        f"{0:08x}{0:08x}{0:08x}{0:08x}{namesize:08x}{0:08x}"
+    ).encode("ascii")
+    if len(hdr) != 110:
+        raise ValueError(f"Invalid CPIO header length: {len(hdr)}")
+    pad1 = b"\x00" * ((4 - ((110 + namesize) % 4)) % 4)
+    pad2 = b"\x00" * ((4 - (filesize % 4)) % 4)
+    fout.write(hdr + name_bytes + pad1 + data_bytes + pad2)
+
 
 with gzip.open(src, "rb") as fin, gzip.open(dst, "wb", compresslevel=1) as fout:
     while True:
@@ -53,6 +83,9 @@ with gzip.open(src, "rb") as fin, gzip.open(dst, "wb", compresslevel=1) as fout:
         magic = hdr[:6]
         if magic not in (b"070701", b"070702"):
             raise ValueError(f"Unsupported CPIO magic: {magic!r}")
+        ino = int(hdr[6:14], 16)
+        if ino > max_ino:
+            max_ino = ino
         namesize = int(hdr[94:102], 16)
         filesize = int(hdr[54:62], 16)
         name_raw = fin.read(namesize)
@@ -60,20 +93,57 @@ with gzip.open(src, "rb") as fin, gzip.open(dst, "wb", compresslevel=1) as fout:
         data = fin.read(filesize)
         pad2 = fin.read((4 - (filesize % 4)) % 4)
         name = name_raw.rstrip(b"\x00").decode("utf-8", errors="surrogateescape")
-        if name in skip:
-            skipped = True
-        else:
-            fout.write(hdr + name_raw + pad1 + data + pad2)
+
         if name == "TRAILER!!!":
+            if pubkey_path:
+                with open(pubkey_path, "rb") as fpub:
+                    pubkey_bytes = fpub.read()
+                if not seen_root:
+                    write_newc_entry(fout, f"{prefix}root", 0o040700, 0, 0, 2, max_ino + 1, b"")
+                write_newc_entry(fout, f"{prefix}root/.ssh", 0o040700, 0, 0, 2, max_ino + 2, b"")
+                write_newc_entry(
+                    fout,
+                    f"{prefix}root/.ssh/authorized_keys",
+                    0o100600,
+                    0,
+                    0,
+                    1,
+                    max_ino + 3,
+                    pubkey_bytes,
+                )
+            fout.write(hdr + name_raw + pad1 + data + pad2)
             break
 
-if skipped:
+        if not prefix and name.startswith("./"):
+            prefix = "./"
+
+        if name in skip_exact:
+            if "rclone" in name:
+                skipped_rclone = True
+            continue
+
+        if name in ("root", "./root"):
+            seen_root = True
+            # Enforce root:root 0700 on /root so Dropbear accepts authorized_keys
+            hdr = (
+                hdr[:14]
+                + f"{0o040700:08x}".encode("ascii")
+                + b"00000000"
+                + b"00000000"
+                + hdr[38:]
+            )
+
+        fout.write(hdr + name_raw + pad1 + data + pad2)
+
+if skipped_rclone:
     print("[QEMU-TEST] Info: /usr/local/bin/rclone aus QEMU-Initramfs entfernt (128-MB-RAM-Limit).")
+if pubkey_path:
+    print("[QEMU-TEST] Info: Ephemeren SSH-Testschluessel nach /root/.ssh/authorized_keys injiziert.")
 PYEOF
 }
 
 ssh_guest() {
-  local ssh_opts=(-p 10022 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -o BatchMode=yes)
+  local ssh_opts=(-p 10022 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -o BatchMode=yes -o IdentitiesOnly=yes)
   if [ -n "$SSH_KEY" ]; then
     ssh_opts+=(-i "$SSH_KEY")
   fi
@@ -82,6 +152,17 @@ ssh_guest() {
 
 : > "$SERIAL_LOG"
 : > "$REPORT"
+
+if [ "$SKIP_SSH_TESTS" != "1" ]; then
+  if [ -z "$SSH_KEY" ]; then
+    SSH_KEY="${WORK_DIR}/qemu_test_id_ed25519"
+    ssh-keygen -q -t ed25519 -N "" -C "qemu-test@ds211j" -f "$SSH_KEY"
+    SSH_PUB_KEY="${SSH_KEY}.pub"
+  else
+    SSH_PUB_KEY="${WORK_DIR}/qemu_test_id.pub"
+    ssh-keygen -y -f "$SSH_KEY" > "$SSH_PUB_KEY"
+  fi
+fi
 
 if [ -n "$PROD_ROOTFS_TAR" ]; then
   log "Bereite Produktiv-RootFS (${PROD_ROOTFS_TAR}) fuer QEMU (versatilepb) vor..."
@@ -102,15 +183,26 @@ exec /sbin/init "$@"
 INIT_EOF
     chmod 0755 "${WORK_DIR}/rootfs/init"
   fi
-  (cd "${WORK_DIR}/rootfs" && find . | cpio -H newc -o --quiet | gzip -1 > "${WORK_DIR}/prod-rootfs.cpio.gz") \
+  if [ -n "$SSH_PUB_KEY" ]; then
+    mkdir -p "${WORK_DIR}/rootfs/root/.ssh"
+    cp "$SSH_PUB_KEY" "${WORK_DIR}/rootfs/root/.ssh/authorized_keys"
+    chmod 0700 "${WORK_DIR}/rootfs/root" "${WORK_DIR}/rootfs/root/.ssh"
+    chmod 0600 "${WORK_DIR}/rootfs/root/.ssh/authorized_keys"
+    log "Info: Ephemeren SSH-Testschluessel nach /root/.ssh/authorized_keys injiziert."
+  fi
+  (cd "${WORK_DIR}/rootfs" && find . | cpio -H newc -o -R 0:0 --quiet | gzip -1 > "${WORK_DIR}/prod-rootfs.cpio.gz") \
     || fail_with_log "Erzeugen von prod-rootfs.cpio.gz fehlgeschlagen!"
   INITRD="${WORK_DIR}/prod-rootfs.cpio.gz"
 else
   INITRD="${WORK_DIR}/qemu-rootfs.cpio.gz"
-  CPIO_MSG=$(strip_rclone_from_cpio "${IMG_DIR}/rootfs.cpio.gz" "$INITRD") \
-    || fail_with_log "strip_rclone_from_cpio fehlgeschlagen!"
+  CPIO_MSG=$(prepare_qemu_cpio "${IMG_DIR}/rootfs.cpio.gz" "$INITRD" "$SSH_PUB_KEY") \
+    || fail_with_log "prepare_qemu_cpio fehlgeschlagen!"
   if [ -n "$CPIO_MSG" ]; then
-    log "${CPIO_MSG#\[QEMU-TEST\] }"
+    while IFS= read -r msg_line; do
+      [ -n "$msg_line" ] && log "${msg_line#\[QEMU-TEST\] }"
+    done <<EOF_MSG
+$CPIO_MSG
+EOF_MSG
   fi
 fi
 
@@ -169,16 +261,34 @@ if grep -qE "No space left on device|can't execute '/usr/sbin/(dropbear|rpcbind)
 fi
 
 # 3. RAID-1 (mdadm + ext4 + Degraded-Mode + Rebuild) & NFSv3-Loopback via SSH
-if ssh_guest <<< "true" 2>/dev/null; then
+if [ "$SKIP_SSH_TESTS" = "1" ]; then
+  log "WARNUNG: SSH-Tests per QEMU_SKIP_SSH_TESTS=1 explizit uebersprungen."
+else
+  log "Warte auf SSH-Verbindung zum QEMU-Gast (Port 10022)..."
+  SSH_READY=0
+  for _ in $(seq 1 15); do
+    if ssh_guest <<< "true" 2>/dev/null; then
+      SSH_READY=1
+      break
+    fi
+    sleep 2
+  done
+  if [ "$SSH_READY" -ne 1 ]; then
+    fail_with_log "SSH-Verbindung zum QEMU-Gast (Port 10022) fehlgeschlagen!"
+  fi
+  log "OK: SSH-Login im QEMU-Gast verifiziert."
+
   log "Teste RAID-1 Erstellung, Mount, Ausfall (Degraded) & Rebuild via SSH..."
   ssh_guest <<'EOF' || fail_with_log "RAID-1-Test im Gast fehlgeschlagen!"
+    export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     test -b /dev/sda && test -b /dev/sdb
     mdadm --create /dev/md0 --level=1 --raid-devices=2 --metadata=1.2 --force --run /dev/sda /dev/sdb
     mkfs.ext4 -q -F /dev/md0
     mkdir -p /srv/data
     mount /dev/md0 /srv/data
-    chown nobody:nogroup /srv/data
+    chown nobody:nobody /srv/data
     chmod 0775 /srv/data
+    /usr/sbin/exportfs -ra
     grep -q "\[UU\]" /proc/mdstat
 
     echo "RAID1_SURVIVAL_TOKEN" > /srv/data/raid_check.txt
@@ -196,16 +306,25 @@ if ssh_guest <<< "true" 2>/dev/null; then
 EOF
   log "OK: RAID-1 Erstellung, Degraded-Read und Rebuild [UU] verifiziert."
 
-  log "Teste echten NFSv3-Loopback-Mount im Gast..."
+  log "Teste echten NFSv3-Loopback-Mount (Lesen & Schreiben inkl. root_squash) im Gast..."
   ssh_guest <<'EOF' || fail_with_log "NFSv3-Loopback-Mount fehlgeschlagen!"
-    mkdir -p /mnt/nfs_test
+    export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    showmount -e 127.0.0.1 | grep -q '/srv/data'
+    showmount -e 127.0.0.1 | grep -q '/srv/media'
+
+    mkdir -p /mnt/nfs_test /mnt/nfs_media
     mount -t nfs -o vers=3,nolock 127.0.0.1:/srv/data /mnt/nfs_test
     grep -qx "RAID1_SURVIVAL_TOKEN" /mnt/nfs_test/raid_check.txt
+    echo "NFS3_WRITE_OK" > /mnt/nfs_test/nfs_write_test.txt
+    grep -qx "NFS3_WRITE_OK" /srv/data/nfs_write_test.txt
+    rm -f /mnt/nfs_test/nfs_write_test.txt
     umount /mnt/nfs_test
+
+    mount -t nfs -o vers=3,nolock,ro 127.0.0.1:/srv/media /mnt/nfs_media
+    grep -qx "DS211J_MEDIA_OK" /mnt/nfs_media/verify.txt
+    umount /mnt/nfs_media
 EOF
-  log "OK: NFSv3-Loopback-Mount & Lesen verifiziert."
-else
-  log "WARNUNG: SSH-Login (Port 10022) nicht konfiguriert – RAID-1 & NFSv3-Loopback uebersprungen."
+  log "OK: NFSv3-Loopback-Mounts (/srv/data rw & /srv/media ro) verifiziert."
 fi
 
 # 4. SMB3 (ksmbd) End-to-End-Test (Upload -> Download -> diff)
