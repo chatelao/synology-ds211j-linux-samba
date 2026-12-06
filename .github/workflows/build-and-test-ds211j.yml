@@ -50,7 +50,7 @@ jobs:
           shellcheck -s sh br2-external/board/synology/ds211j/rootfs_overlay/usr/local/bin/cloud-sync.sh
           shellcheck -s sh br2-external/board/synology/ds211j/rootfs_overlay/etc/init.d/S45storage-tuning
           shellcheck -s sh br2-external/board/synology/ds211j/rootfs_overlay/etc/init.d/S50services
-          shellcheck -s bash scripts/qemu-test-suite.sh
+          shellcheck -s bash scripts/qemu-test-suite.sh scripts/verify-kernel-config.sh scripts/ds211j-ram-smoke-test.sh
 
       - name: Pruefe Pflicht-Kconfig-Flags
         run: |
@@ -148,6 +148,11 @@ jobs:
         with:
           path: ${{ env.CCACHE_DIR }}
           key: br-ccache-qemu-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/qemu_arm926_test_defconfig', 'br2-external/board/synology/ds211j/linux-qemu-test.fragment') }}-${{ github.run_id }}
+
+      - name: Aufgeloeste QEMU-Kernel-.config verifizieren
+        run: |
+          chmod +x scripts/verify-kernel-config.sh
+          ./scripts/verify-kernel-config.sh qemu out-qemu/build/linux-[0-9]*/.config
 
       - name: Automatisierte QEMU-Testsuite ausfuehren
         run: |
@@ -261,6 +266,11 @@ jobs:
           path: ${{ env.CCACHE_DIR }}
           key: br-ccache-ds211j-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/ds211j_defconfig', 'br2-external/board/synology/ds211j/linux-ds211j.fragment') }}-${{ github.run_id }}
 
+      - name: Aufgeloeste DS211j-Kernel-.config verifizieren
+        run: |
+          chmod +x scripts/verify-kernel-config.sh
+          ./scripts/verify-kernel-config.sh ds211j out-ds211j/build/linux-[0-9]*/.config
+
       - name: Produktiv-uImage Header & Appended-DTB verifizieren
         run: |
           mkimage -l out-ds211j/images/uImage | tee uimage-info.txt
@@ -278,6 +288,16 @@ jobs:
         run: |
           chmod +x scripts/qemu-test-suite.sh
           ./scripts/qemu-test-suite.sh "${PWD}/qemu-kernel" "${PWD}/out-ds211j/images/rootfs.tar.gz"
+
+      - name: Produktiv-RootFS QEMU-Logs bei Fehler oder Erfolg archivieren
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-prod-rootfs-test-logs
+          path: |
+            qemu-serial.log
+            qemu-test-report.txt
+          retention-days: 14
 
       - name: SHA256-Pruefsummen erstellen
         run: |
