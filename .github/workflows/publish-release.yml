@@ -148,4 +148,5 @@ jobs:
             release-assets/rootfs.tar.gz
             release-assets/u-boot-ds211j.kwb
             release-assets/u-boot-chainload.uImage
+            release-assets/start-tftp-windows.ps1
             release-assets/SHA256SUMS.txt

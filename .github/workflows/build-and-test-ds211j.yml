@@ -50,7 +50,7 @@ jobs:
           shellcheck -s sh br2-external/board/synology/ds211j/rootfs_overlay/usr/local/bin/cloud-sync.sh
           shellcheck -s sh br2-external/board/synology/ds211j/rootfs_overlay/etc/init.d/S45storage-tuning
           shellcheck -s sh br2-external/board/synology/ds211j/rootfs_overlay/etc/init.d/S50services
-          shellcheck -s bash scripts/qemu-test-suite.sh scripts/verify-kernel-config.sh scripts/ds211j-ram-smoke-test.sh
+          shellcheck -s bash scripts/qemu-test-suite.sh scripts/verify-kernel-config.sh scripts/ds211j-ram-smoke-test.sh scripts/stage-release-assets.sh
 
       - name: Pruefe Pflicht-Kconfig-Flags
         run: |

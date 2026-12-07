@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 STAGING_DIR="${1:?Usage: $0 <staging_dir> <output_dir>}"
 OUTPUT_DIR="${2:?Usage: $0 <staging_dir> <output_dir>}"
 
@@ -21,6 +22,7 @@ cp -f "$UBOOT_DIR/u-boot-ds211j.kwb"      "$OUTPUT_DIR/u-boot-ds211j.kwb"
 if [ -f "$UBOOT_DIR/u-boot-chainload.uImage" ]; then
   cp -f "$UBOOT_DIR/u-boot-chainload.uImage" "$OUTPUT_DIR/u-boot-chainload.uImage"
 fi
+cp -f "${SCRIPT_DIR}/start-tftp-windows.ps1" "$OUTPUT_DIR/start-tftp-windows.ps1"
 
 # 3. Format- & Architektur-Verifikation
 mkimage -l "$OUTPUT_DIR/uImage" | grep -q "Load Address: 00008000"
@@ -31,8 +33,9 @@ tar -tzf "$OUTPUT_DIR/rootfs.tar.gz" >/dev/null
 # 4. Konsolidierte Release-SHA256SUMS.txt erzeugen
 (
   cd "$OUTPUT_DIR"
-  ASSETS="uImage rootfs.tar.gz u-boot-ds211j.kwb"
-  [ -f u-boot-chainload.uImage ] && ASSETS="$ASSETS u-boot-chainload.uImage"
-  sha256sum $ASSETS > SHA256SUMS.txt
+  ASSETS=(uImage rootfs.tar.gz u-boot-ds211j.kwb)
+  [ -f u-boot-chainload.uImage ] && ASSETS+=(u-boot-chainload.uImage)
+  ASSETS+=(start-tftp-windows.ps1)
+  sha256sum "${ASSETS[@]}" > SHA256SUMS.txt
   sha256sum -c SHA256SUMS.txt
 )
