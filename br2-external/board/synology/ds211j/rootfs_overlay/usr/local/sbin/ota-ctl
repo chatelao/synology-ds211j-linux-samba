@@ -1,0 +1,268 @@
+#!/bin/sh
+set -eu
+
+PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH
+
+OTA_CONF_DIR="${OTA_CONF_DIR:-/etc/ota}"
+OTA_RUN_DIR="${OTA_RUN_DIR:-/run}"
+OTA_STAGE_DIR="${OTA_STAGE_DIR:-/var/lib/ota}"
+OTA_TOTP_BIN="${OTA_TOTP_BIN:-/usr/local/bin/ota-totp}"
+
+OTA_ETC="${OTA_CONF_DIR}"
+PASS_FILE="${OTA_ETC}/pass.hash"
+TOTP_FILE="${OTA_ETC}/totp.secret"
+PUBKEY_FILE="${OTA_ETC}/pubkey.pem"
+TLS_FILE="${OTA_ETC}/tls.pem"
+
+OTA_VAR="${OTA_STAGE_DIR}"
+STAGING_DIR="${OTA_VAR}/staging"
+FAIL_FILE="${OTA_RUN_DIR}/ota.fail"
+REPLAY_FILE="${OTA_RUN_DIR}/ota.last_step"
+UBOOT_ARM_FILE="${OTA_RUN_DIR}/allow-uboot-ota"
+
+is_uint() {
+  case "$1" in
+    ''|*[!0-9]*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+gen_random_base32() {
+  hex_bytes=$(openssl rand -hex 20)
+  printf '%s\n' "$hex_bytes" | awk '
+    BEGIN {
+      alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+      for (i = 0; i < 16; i++) {
+        c = substr("0123456789abcdef", i + 1, 1)
+        h[c] = i
+        h[toupper(c)] = i
+      }
+    }
+    {
+      s = $0
+      gsub(/[^0-9a-fA-F]/, "", s)
+      out = ""
+      for (i = 1; i <= length(s); i += 5) {
+        v = 0
+        for (j = 0; j < 5; j++) {
+          v = v * 16 + h[substr(s, i + j, 1)]
+        }
+        c1 = int(v / 32768) % 32
+        c2 = int(v / 1024) % 32
+        c3 = int(v / 32) % 32
+        c4 = v % 32
+        out = out substr(alpha, c1 + 1, 1) substr(alpha, c2 + 1, 1) substr(alpha, c3 + 1, 1) substr(alpha, c4 + 1, 1)
+      }
+      print out
+    }'
+}
+
+ensure_tls_cert() {
+  if [ -s "$TLS_FILE" ]; then
+    return 0
+  fi
+  host_cn=$(hostname 2>/dev/null || printf 'ds211j')
+  tmp_key="${TLS_FILE}.key.$$"
+  tmp_crt="${TLS_FILE}.crt.$$"
+  tmp_pem="${TLS_FILE}.tmp.$$"
+  if openssl req -x509 -newkey rsa:2048 -nodes \
+    -keyout "$tmp_key" -out "$tmp_crt" \
+    -days 3650 -subj "/CN=${host_cn}" >/dev/null 2>&1; then
+    cat "$tmp_key" "$tmp_crt" > "$tmp_pem"
+    chmod 0600 "$tmp_pem"
+    mv -f "$tmp_pem" "$TLS_FILE"
+  fi
+  rm -f "$tmp_key" "$tmp_crt" "$tmp_pem"
+}
+
+cmd_init() {
+  pass=""
+  secret=""
+  pubkey=""
+  generated_pass=0
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --pass)
+        [ "$#" -ge 2 ] || { echo "Missing value for --pass" >&2; exit 1; }
+        pass="$2"
+        shift 2
+        ;;
+      --secret)
+        [ "$#" -ge 2 ] || { echo "Missing value for --secret" >&2; exit 1; }
+        secret="$2"
+        shift 2
+        ;;
+      --pubkey)
+        [ "$#" -ge 2 ] || { echo "Missing value for --pubkey" >&2; exit 1; }
+        pubkey="$2"
+        shift 2
+        ;;
+      *)
+        echo "Unknown option for init: $1" >&2
+        exit 1
+        ;;
+    esac
+  done
+
+  mkdir -p "$OTA_ETC" "$OTA_RUN_DIR" "$STAGING_DIR"
+  chmod 0700 "$OTA_ETC"
+
+  if [ -z "$pass" ]; then
+    if [ -t 0 ]; then
+      printf 'Enter new OTA admin password: ' >&2
+      stty -echo 2>/dev/null || true
+      IFS= read -r pass
+      stty echo 2>/dev/null || true
+      printf '\n' >&2
+    else
+      pass=$(openssl rand -hex 12)
+      generated_pass=1
+    fi
+  fi
+
+  if [ -z "$pass" ]; then
+    echo "Password cannot be empty." >&2
+    exit 1
+  fi
+
+  salt=$(openssl rand -hex 16)
+  pass_hex=$(printf '%s:%s' "$salt" "$pass" | openssl dgst -sha256 | awk '{print $NF}')
+  tmp_pass="${PASS_FILE}.tmp.$$"
+  printf '%s:%s\n' "$salt" "$pass_hex" > "$tmp_pass"
+  chmod 0600 "$tmp_pass"
+  mv -f "$tmp_pass" "$PASS_FILE"
+
+  if [ -z "$secret" ]; then
+    secret=$(gen_random_base32)
+  else
+    secret=$(printf '%s' "$secret" | tr -d ' \t\r\n' | tr '[:lower:]' '[:upper:]')
+  fi
+
+  tmp_sec="${TOTP_FILE}.tmp.$$"
+  printf '%s\n' "$secret" > "$tmp_sec"
+  chmod 0600 "$tmp_sec"
+  if ! "$OTA_TOTP_BIN" generate "$tmp_sec" 0 >/dev/null 2>&1; then
+    rm -f "$tmp_sec"
+    echo "Invalid Base32 TOTP secret." >&2
+    exit 1
+  fi
+  mv -f "$tmp_sec" "$TOTP_FILE"
+
+  if [ -n "$pubkey" ]; then
+    if [ ! -s "$pubkey" ]; then
+      echo "Public key file not found or empty: $pubkey" >&2
+      exit 1
+    fi
+    if ! openssl pkey -pubin -in "$pubkey" -noout >/dev/null 2>&1; then
+      echo "Invalid PEM public key: $pubkey" >&2
+      exit 1
+    fi
+    tmp_pub="${PUBKEY_FILE}.tmp.$$"
+    cp "$pubkey" "$tmp_pub"
+    chmod 0644 "$tmp_pub"
+    mv -f "$tmp_pub" "$PUBKEY_FILE"
+  fi
+
+  ensure_tls_cert
+  rm -f "$FAIL_FILE" "$REPLAY_FILE"
+
+  if [ "$generated_pass" -eq 1 ]; then
+    printf 'Generated OTA Password: %s\n' "$pass"
+  fi
+  printf 'otpauth://totp/DS211j:admin?secret=%s&issuer=DS211j\n' "$secret"
+}
+
+cmd_arm_uboot() {
+  seconds="${1:-300}"
+  if ! is_uint "$seconds" || [ "$seconds" -le 0 ]; then
+    echo "Invalid seconds value: $seconds" >&2
+    exit 1
+  fi
+  mkdir -p "$OTA_RUN_DIR"
+  now_ts=$(date +%s)
+  expiry=$((now_ts + seconds))
+  tmp_arm="${UBOOT_ARM_FILE}.tmp.$$"
+  printf '%s\n' "$expiry" > "$tmp_arm"
+  chmod 0600 "$tmp_arm"
+  mv -f "$tmp_arm" "$UBOOT_ARM_FILE"
+  printf 'U-Boot OTA armed for %s seconds (expires at %s).\n' "$seconds" "$expiry"
+}
+
+cmd_disarm_uboot() {
+  rm -f "$UBOOT_ARM_FILE"
+  printf 'U-Boot OTA disarmed.\n'
+}
+
+cmd_status() {
+  now_ts=$(date +%s)
+  printf 'OTA Provisioning Status:\n'
+  printf '  pass.hash:   %s\n' "$([ -s "$PASS_FILE" ] && echo "present" || echo "missing")"
+  printf '  totp.secret: %s\n' "$([ -s "$TOTP_FILE" ] && echo "present" || echo "missing")"
+  printf '  pubkey.pem:  %s\n' "$([ -s "$PUBKEY_FILE" ] && echo "present" || echo "missing")"
+  printf '  tls.pem:     %s\n' "$([ -s "$TLS_FILE" ] && echo "present" || echo "missing")"
+
+  if [ -s "$UBOOT_ARM_FILE" ]; then
+    exp_ts=$(tr -d ' \t\r\n' < "$UBOOT_ARM_FILE" 2>/dev/null || printf '')
+    if is_uint "$exp_ts" && [ "$now_ts" -le "$exp_ts" ]; then
+      printf '  uboot_armed: yes (%ss remaining)\n' "$((exp_ts - now_ts))"
+    else
+      printf '  uboot_armed: expired\n'
+    fi
+  else
+    printf '  uboot_armed: no\n'
+  fi
+
+  if [ -f "$FAIL_FILE" ]; then
+    printf '  fail_state:  %s\n' "$(cat "$FAIL_FILE" 2>/dev/null || echo "unknown")"
+  else
+    printf '  fail_state:  clean\n'
+  fi
+
+  printf 'Staged Images:\n'
+  for t in firmware uboot; do
+    f_bin="${OTA_VAR}/staged-${t}.bin"
+    f_sha="${OTA_VAR}/staged-${t}.sha256"
+    if [ -f "$f_bin" ]; then
+      sz=$(wc -c < "$f_bin" | tr -d ' ')
+      sha=$(awk '{print $1}' "$f_sha" 2>/dev/null || sha256sum "$f_bin" | awk '{print $1}')
+      printf '  %-10s %s bytes  sha256=%s\n' "${t}:" "$sz" "$sha"
+    else
+      printf '  %-10s none\n' "${t}:"
+    fi
+  done
+}
+
+usage() {
+  cat >&2 <<'EOF'
+Usage:
+  ota-ctl init [--pass <pw>] [--secret <base32>] [--pubkey <file>]
+  ota-ctl arm-uboot [seconds]
+  ota-ctl disarm-uboot
+  ota-ctl status
+EOF
+  exit 1
+}
+
+cmd="${1:-}"
+[ -n "$cmd" ] || usage
+shift
+
+case "$cmd" in
+  init)
+    cmd_init "$@"
+    ;;
+  arm-uboot)
+    cmd_arm_uboot "${1:-300}"
+    ;;
+  disarm-uboot)
+    cmd_disarm_uboot
+    ;;
+  status)
+    cmd_status
+    ;;
+  *)
+    usage
+    ;;
+esac

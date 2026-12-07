@@ -50,7 +50,9 @@ jobs:
           shellcheck -s sh br2-external/board/synology/ds211j/rootfs_overlay/usr/local/bin/cloud-sync.sh
           shellcheck -s sh br2-external/board/synology/ds211j/rootfs_overlay/etc/init.d/S45storage-tuning
           shellcheck -s sh br2-external/board/synology/ds211j/rootfs_overlay/etc/init.d/S50services
-          shellcheck -s bash scripts/qemu-test-suite.sh scripts/verify-kernel-config.sh scripts/ds211j-ram-smoke-test.sh scripts/stage-release-assets.sh
+          shellcheck -s sh br2-external/board/synology/ds211j/rootfs_overlay/srv/ota/www/cgi-bin/ota.cgi
+          shellcheck -s sh br2-external/board/synology/ds211j/rootfs_overlay/usr/local/sbin/ota-ctl
+          shellcheck -s bash scripts/qemu-test-suite.sh scripts/verify-kernel-config.sh scripts/ds211j-ram-smoke-test.sh scripts/stage-release-assets.sh scripts/test-ota.sh
 
       - name: Pruefe Pflicht-Kconfig-Flags
         run: |
@@ -62,9 +64,26 @@ jobs:
             grep -q '^CONFIG_NF_TABLES=y' "$frag"
           done
 
+  test-ota:
+    name: OTA TOTP, Signatur & CGI Testsuite
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install OTA Test Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential openssl
+
+      - name: Run OTA Automated Tests
+        run: |
+          chmod +x scripts/test-ota.sh
+          ./scripts/test-ota.sh
+
   build-and-test-qemu:
     name: Build ARMv5 Userspace & QEMU Integrationstest
-    needs: lint-configs
+    needs: [lint-configs, test-ota]
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
@@ -78,7 +97,7 @@ jobs:
             build-essential bc cpio unzip rsync file wget curl git \
             libncurses-dev python3 u-boot-tools ccache \
             qemu-system-arm smbclient netcat-openbsd openssh-client \
-            ipxe-qemu
+            ipxe-qemu openssl
 
       - name: Restore Buildroot Source Tarball Cache
         id: cache-br-src
@@ -180,7 +199,7 @@ jobs:
 
   build-ds211j-firmware:
     name: Build Produktiv-Firmware (Synology DS211j)
-    needs: [lint-configs, build-and-test-qemu]
+    needs: [lint-configs, test-ota, build-and-test-qemu]
     if: ${{ !inputs.skip_prod_build }}
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -195,7 +214,7 @@ jobs:
             build-essential bc cpio unzip rsync file wget curl git \
             libncurses-dev python3 u-boot-tools ccache \
             qemu-system-arm smbclient netcat-openbsd openssh-client \
-            ipxe-qemu            
+            ipxe-qemu openssl
 
       - name: Restore Buildroot Source Tarball Cache
         id: cache-br-src

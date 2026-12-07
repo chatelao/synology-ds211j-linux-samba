@@ -4,10 +4,16 @@ set -eu
 TARGET_DIR="$1"
 RCLONE_VER="${RCLONE_VERSION:-v1.68.2}"
 
-mkdir -p "${TARGET_DIR}/srv/data" "${TARGET_DIR}/srv/media" "${TARGET_DIR}/var/lock"
+mkdir -p "${TARGET_DIR}/srv/data" "${TARGET_DIR}/srv/media" "${TARGET_DIR}/var/lock" \
+  "${TARGET_DIR}/var/lib/ota/staging" "${TARGET_DIR}/etc/ota"
+chmod 0700 "${TARGET_DIR}/etc/ota"
 chmod 0755 "${TARGET_DIR}/etc/init.d/S45storage-tuning"
 chmod 0755 "${TARGET_DIR}/etc/init.d/S50services"
 chmod 0755 "${TARGET_DIR}/usr/local/bin/cloud-sync.sh"
+chmod 0755 "${TARGET_DIR}/srv/ota/www/cgi-bin/ota.cgi"
+chmod 0755 "${TARGET_DIR}/usr/local/sbin/ota-ctl"
+# Buildroot's default lighttpd init script listens unencrypted on port 80; we start HTTPS-only OTA in S50services
+rm -f "${TARGET_DIR}/etc/init.d/S50lighttpd"
 
 # Statisches ARMv5-Binary von rclone einbetten (0 MB RAM im Leerlauf)
 if [ ! -x "${TARGET_DIR}/usr/local/bin/rclone" ]; then

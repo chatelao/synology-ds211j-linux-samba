@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DS211j Secure OTA Update</title>
+  <style>
+    :root {
+      --bg: #0f1419;
+      --surface: #182028;
+      --border: #2a3644;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px 16px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      line-height: 1.5;
+    }
+    .container {
+      max-width: 680px;
+      margin: 0 auto;
+    }
+    h1 {
+      margin: 0 0 4px 0;
+      font-size: 1.4rem;
+      font-weight: 600;
+    }
+    .subtitle {
+      color: var(--muted);
+      font-size: 0.9rem;
+      margin-bottom: 20px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px 20px;
+      margin-bottom: 16px;
+    }
+    .status-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 10px;
+      font-size: 0.85rem;
+    }
+    .status-item {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+    }
+    .status-label {
+      color: var(--muted);
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .status-val {
+      font-family: var(--mono);
+      margin-top: 2px;
+      word-break: break-all;
+    }
+    .badge-ok { color: var(--ok); }
+    .badge-warn { color: var(--warn); }
+    .badge-danger { color: var(--danger); }
+    label {
+      display: block;
+      font-size: 0.85rem;
+      font-weight: 500;
+      margin-bottom: 5px;
+      color: var(--text);
+    }
+    .field {
+      margin-bottom: 14px;
+    }
+    input[type="password"],
+    input[type="text"],
+    select,
+    textarea {
+      width: 100%;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 9px 11px;
+      font-size: 0.92rem;
+      font-family: inherit;
+    }
+    textarea,
+    input[name="totp"] {
+      font-family: var(--mono);
+    }
+    input[type="file"] {
+      width: 100%;
+      font-size: 0.88rem;
+      color: var(--muted);
+    }
+    .hint {
+      font-size: 0.78rem;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+    .warning-box {
+      display: none;
+      background: rgba(239, 68, 68, 0.12);
+      border: 1px solid var(--danger);
+      color: #fca5a5;
+      border-radius: 6px;
+      padding: 10px 12px;
+      font-size: 0.85rem;
+      margin-bottom: 14px;
+    }
+    .warning-box.visible {
+      display: block;
+    }
+    .row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+    @media (max-width: 520px) {
+      .row { grid-template-columns: 1fr; }
+    }
+    button {
+      width: 100%;
+      background: var(--accent);
+      color: #fff;
+      border: 0;
+      border-radius: 6px;
+      padding: 11px 16px;
+      font-size: 0.95rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover:not(:disabled) {
+      background: var(--accent-hover);
+    }
+    button:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+    pre.response {
+      margin: 12px 0 0 0;
+      padding: 12px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      white-space: pre-wrap;
+      word-break: break-word;
+      display: none;
+    }
+    pre.response.visible { display: block; }
+    pre.response.ok { border-color: var(--ok); }
+    pre.response.err { border-color: var(--danger); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>DS211j Secure OTA Update</h1>
+    <div class="subtitle">Authenticated &amp; cryptographically signed firmware / U-Boot staging</div>
+
+    <div class="card">
+      <div class="status-grid">
+        <div class="status-item">
+          <div class="status-label">Host</div>
+          <div class="status-val" id="st-host">...</div>
+        </div>
+        <div class="status-item">
+          <div class="status-label">Kernel</div>
+          <div class="status-val" id="st-kernel">...</div>
+        </div>
+        <div class="status-item">
+          <div class="status-label">OTA Provisioned</div>
+          <div class="status-val" id="st-cfg">...</div>
+        </div>
+        <div class="status-item">
+          <div class="status-label">U-Boot Flash Arm</div>
+          <div class="status-val" id="st-uboot">...</div>
+        </div>
+      </div>
+      <div class="hint" id="st-staged" style="margin-top:10px;">Loading staged status...</div>
+    </div>
+
+    <div class="card">
+      <form id="ota-form">
+        <div class="field">
+          <label for="target">Update Target</label>
+          <select id="target" name="target">
+            <option value="firmware" selected>firmware (Linux Kernel / RootFS)</option>
+            <option value="uboot">uboot (SPI NOR Bootloader .kwb)</option>
+          </select>
+        </div>
+
+        <div id="uboot-warning" class="warning-box">
+          <strong>BRICK RISK WARNING:</strong> Flashing a bad or incompatible U-Boot <code>.kwb</code>
+          image to SPI NOR flash can permanently brick the DS211j (requiring UART/SPI recovery).
+          Before uploading, you must arm U-Boot OTA via SSH with <code>ota-ctl arm-uboot</code>.
+        </div>
+
+        <div class="row">
+          <div class="field">
+            <label for="pass">Admin Password</label>
+            <input id="pass" name="pass" type="password" autocomplete="current-password" required>
+          </div>
+          <div class="field">
+            <label for="totp">Google Authenticator (6-digit TOTP)</label>
+            <input id="totp" name="totp" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="123456" autocomplete="one-time-code" required>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="sig-file">Signature File (<code>.sig</code> binary or base64)</label>
+          <input id="sig-file" type="file" accept=".sig,.b64,.txt">
+        </div>
+
+        <div class="field">
+          <label for="sig-b64">Base64 Signature</label>
+          <textarea id="sig-b64" rows="3" placeholder="Paste base64 signature or select a .sig file above" required></textarea>
+          <div class="hint">Generated via <code>openssl dgst -sha256 -sign privkey.pem -out fw.sig fw.bin</code></div>
+        </div>
+
+        <div class="field">
+          <label for="fw-file">Firmware / <code>.kwb</code> Image File</label>
+          <input id="fw-file" type="file" required>
+        </div>
+
+        <button id="submit-btn" type="submit">Verify &amp; Stage Update</button>
+      </form>
+
+      <pre id="resp-box" class="response"></pre>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      var targetEl = document.getElementById('target');
+      var warnEl = document.getElementById('uboot-warning');
+      var sigFileEl = document.getElementById('sig-file');
+      var sigB64El = document.getElementById('sig-b64');
+      var fwFileEl = document.getElementById('fw-file');
+      var formEl = document.getElementById('ota-form');
+      var btnEl = document.getElementById('submit-btn');
+      var respEl = document.getElementById('resp-box');
+
+      function updateTargetWarning() {
+        if (targetEl.value === 'uboot') {
+          warnEl.classList.add('visible');
+        } else {
+          warnEl.classList.remove('visible');
+        }
+      }
+      targetEl.addEventListener('change', updateTargetWarning);
+      updateTargetWarning();
+
+      sigFileEl.addEventListener('change', function () {
+        var file = sigFileEl.files && sigFileEl.files[0];
+        if (!file) return;
+        var reader = new FileReader();
+        reader.onload = function (ev) {
+          var bytes = new Uint8Array(ev.target.result);
+          var isTextB64 = bytes.length > 0;
+          var text = '';
+          for (var i = 0; i < bytes.length; i++) {
+            var b = bytes[i];
+            if (
+              (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+              (b >= 48 && b <= 57) || b === 43 || b === 47 ||
+              b === 61 || b === 10 || b === 13 || b === 32
+            ) {
+              text += String.fromCharCode(b);
+            } else {
+              isTextB64 = false;
+              break;
+            }
+          }
+          if (isTextB64 && text.replace(/\s+/g, '').length >= 16) {
+            sigB64El.value = text.replace(/\s+/g, '');
+          } else {
+            var bin = '';
+            for (var j = 0; j < bytes.length; j++) {
+              bin += String.fromCharCode(bytes[j]);
+            }
+            sigB64El.value = btoa(bin);
+          }
+        };
+        reader.readAsArrayBuffer(file);
+      });
+
+      function refreshStatus() {
+        fetch('/cgi-bin/ota.cgi', { cache: 'no-store' })
+          .then(function (r) { return r.json(); })
+          .then(function (d) {
+            document.getElementById('st-host').textContent = d.hostname || '-';
+            document.getElementById('st-kernel').textContent = d.kernel || '-';
+            var cfgEl = document.getElementById('st-cfg');
+            cfgEl.textContent = d.configured ? 'YES' : 'UNCONFIGURED';
+            cfgEl.className = 'status-val ' + (d.configured ? 'badge-ok' : 'badge-danger');
+
+            var ubootEl = document.getElementById('st-uboot');
+            ubootEl.textContent = d.uboot_armed ? ('ARMED (' + d.uboot_arm_expires_in + 's)') : 'DISARMED';
+            ubootEl.className = 'status-val ' + (d.uboot_armed ? 'badge-warn' : '');
+
+            var stagedParts = [];
+            if (d.staged && d.staged.firmware) {
+              stagedParts.push('firmware: ' + d.staged.firmware.sha256);
+            }
+            if (d.staged && d.staged.uboot) {
+              stagedParts.push('uboot: ' + d.staged.uboot.sha256);
+            }
+            document.getElementById('st-staged').textContent =
+              stagedParts.length ? ('Staged: ' + stagedParts.join(' | ')) : 'No staged OTA images.';
+          })
+          .catch(function (err) {
+            document.getElementById('st-staged').textContent = 'Status fetch error: ' + err;
+          });
+      }
+      refreshStatus();
+
+      formEl.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        var file = fwFileEl.files && fwFileEl.files[0];
+        var pass = document.getElementById('pass').value;
+        var totp = document.getElementById('totp').value.trim();
+        var sig = sigB64El.value.replace(/\s+/g, '');
+        var target = targetEl.value;
+
+        if (!file) {
+          respEl.textContent = 'Please select an image file.';
+          respEl.className = 'response visible err';
+          return;
+        }
+
+        btnEl.disabled = true;
+        btnEl.textContent = 'Uploading & Verifying...';
+        respEl.textContent = 'Streaming ' + file.name + ' (' + file.size + ' bytes)...';
+        respEl.className = 'response visible';
+
+        fetch('/cgi-bin/ota.cgi', {
+          method: 'POST',
+          headers: {
+            'X-OTA-Pass': pass,
+            'X-OTA-TOTP': totp,
+            'X-OTA-Target': target,
+            'X-OTA-Sig': sig
+          },
+          body: file
+        })
+          .then(function (res) {
+            return res.text().then(function (txt) {
+              return { status: res.status, ok: res.ok, body: txt };
+            });
+          })
+          .then(function (out) {
+            var formatted = out.body;
+            try {
+              formatted = JSON.stringify(JSON.parse(out.body), null, 2);
+            } catch (e) {}
+            respEl.textContent = 'HTTP ' + out.status + '\n' + formatted;
+            respEl.className = 'response visible ' + (out.ok ? 'ok' : 'err');
+            refreshStatus();
+          })
+          .catch(function (err) {
+            respEl.textContent = 'Request failed: ' + err;
+            respEl.className = 'response visible err';
+          })
+          .finally(function () {
+            btnEl.disabled = false;
+            btnEl.textContent = 'Verify & Stage Update';
+          });
+      });
+    })();
+  </script>
+</body>
+</html>

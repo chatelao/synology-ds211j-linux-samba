@@ -225,7 +225,7 @@ qemu-system-arm \
   -append "console=ttyAMA0,115200 rdinit=/init" \
   -drive "file=${WORK_DIR}/disk1.img,if=scsi,format=raw" \
   -drive "file=${WORK_DIR}/disk2.img,if=scsi,format=raw" \
-  -netdev "user,id=net0,hostfwd=tcp::10022-:22,hostfwd=tcp::10445-:445,hostfwd=tcp::10873-:873,hostfwd=tcp::12049-:2049,hostfwd=tcp::19100-:9100" \
+  -netdev "user,id=net0,hostfwd=tcp::10022-:22,hostfwd=tcp::10445-:445,hostfwd=tcp::10873-:873,hostfwd=tcp::12049-:2049,hostfwd=tcp::18443-:8443,hostfwd=tcp::19100-:9100" \
   -device rtl8139,netdev=net0 \
   -nographic \
   -serial "file:${SERIAL_LOG}" \
@@ -325,6 +325,115 @@ EOF
     umount /mnt/nfs_media
 EOF
   log "OK: NFSv3-Loopback-Mounts (/srv/data rw & /srv/media ro) verifiziert."
+
+  log "Teste OTA Web Server (HTTPS Port 18443), TOTP 2FA & Signaturpruefung..."
+  OTA_PASS="QemuOtaTestPass#2026"
+  OTA_SECRET="JBSWY3DPEHPK3PXP"
+  openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "${WORK_DIR}/ota_priv.pem" 2>/dev/null
+  openssl pkey -in "${WORK_DIR}/ota_priv.pem" -pubout -out "${WORK_DIR}/ota_pub.pem" 2>/dev/null
+
+  {
+    echo 'export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"'
+    echo "cat <<'PUBEOF' > /tmp/ota_pub.pem"
+    cat "${WORK_DIR}/ota_pub.pem"
+    echo "PUBEOF"
+    echo "ota-ctl init --pass '${OTA_PASS}' --secret '${OTA_SECRET}' --pubkey /tmp/ota_pub.pem"
+    echo "rm -f /tmp/ota_pub.pem"
+  } | ssh_guest >/dev/null || fail_with_log "ota-ctl init im Gast fehlgeschlagen!"
+
+  OTA_READY=0
+  HTTP_CODE="000"
+  for _ in $(seq 1 15); do
+    HTTP_CODE=$(curl -k -s -o "${WORK_DIR}/ota_get.json" -w '%{http_code}' https://127.0.0.1:18443/cgi-bin/ota.cgi || echo "000")
+    if [ "$HTTP_CODE" = "200" ]; then
+      OTA_READY=1
+      break
+    fi
+    sleep 1
+  done
+  if [ "$OTA_READY" -ne 1 ]; then
+    fail_with_log "OTA Web Server (GET /cgi-bin/ota.cgi) nicht erreichbar (HTTP ${HTTP_CODE})!"
+  fi
+  grep -q '"configured":true' "${WORK_DIR}/ota_get.json" \
+    || fail_with_log "OTA GET Status meldet configured!=true: $(cat "${WORK_DIR}/ota_get.json")"
+  log "OK: OTA GET /cgi-bin/ota.cgi lieferte HTTP 200 (configured:true)."
+
+  printf 'DS211J_OTA_TEST_FIRMWARE_PAYLOAD_%s\n' "$(date +%s)" > "${WORK_DIR}/ota_fw.bin"
+  openssl dgst -sha256 -sign "${WORK_DIR}/ota_priv.pem" -out "${WORK_DIR}/ota_fw.sig" "${WORK_DIR}/ota_fw.bin"
+  OTA_SIG_B64=$(openssl base64 -A -in "${WORK_DIR}/ota_fw.sig")
+  OTA_BAD_SIG_B64=$(printf 'INVALID_SIGNATURE_PAYLOAD_000000' | openssl base64 -A)
+  FW_SHA256=$(sha256sum "${WORK_DIR}/ota_fw.bin" | awk '{print $1}')
+
+  GUEST_NOW=$(ssh_guest <<'EOF' | tr -d ' \t\r\n'
+    export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    NOW=$(date +%s)
+    REM=$((30 - (NOW % 30)))
+    if [ "$REM" -lt 12 ]; then
+      sleep "$REM"
+    fi
+    date +%s
+EOF
+  )
+  TOTP_PREV=$(ssh_guest <<< "export PATH='/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'; ota-totp generate /etc/ota/totp.secret $((GUEST_NOW - 30))" | tr -d ' \t\r\n')
+  TOTP_CURR=$(ssh_guest <<< "export PATH='/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'; ota-totp generate /etc/ota/totp.secret ${GUEST_NOW}" | tr -d ' \t\r\n')
+  TOTP_NEXT=$(ssh_guest <<< "export PATH='/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'; ota-totp generate /etc/ota/totp.secret $((GUEST_NOW + 30))" | tr -d ' \t\r\n')
+
+  TOTP_BAD="000000"
+  while [ "$TOTP_BAD" = "$TOTP_PREV" ] || [ "$TOTP_BAD" = "$TOTP_CURR" ] || [ "$TOTP_BAD" = "$TOTP_NEXT" ]; do
+    TOTP_BAD=$(printf '%06d' $(( (10#$TOTP_BAD + 1) % 1000000 )))
+  done
+
+  HTTP_CODE=$(curl -k -s -o /dev/null -w '%{http_code}' -X POST \
+    -H "X-OTA-Pass: ${OTA_PASS}" \
+    -H "X-OTA-TOTP: ${TOTP_BAD}" \
+    -H "X-OTA-Target: firmware" \
+    -H "X-OTA-Sig: ${OTA_SIG_B64}" \
+    --data-binary "@${WORK_DIR}/ota_fw.bin" \
+    https://127.0.0.1:18443/cgi-bin/ota.cgi)
+  [ "$HTTP_CODE" = "401" ] || fail_with_log "Falscher TOTP nicht mit 401 abgelehnt (bekommen: ${HTTP_CODE})!"
+  log "OK: Falscher TOTP mit HTTP 401 abgelehnt."
+
+  HTTP_CODE=$(curl -k -s -o /dev/null -w '%{http_code}' -X POST \
+    -H "X-OTA-Pass: ${OTA_PASS}" \
+    -H "X-OTA-TOTP: ${TOTP_PREV}" \
+    -H "X-OTA-Target: firmware" \
+    -H "X-OTA-Sig: ${OTA_BAD_SIG_B64}" \
+    --data-binary "@${WORK_DIR}/ota_fw.bin" \
+    https://127.0.0.1:18443/cgi-bin/ota.cgi)
+  [ "$HTTP_CODE" = "403" ] || fail_with_log "Ungueltige Signatur nicht mit 403 abgelehnt (bekommen: ${HTTP_CODE})!"
+  log "OK: Ungueltige Signatur mit HTTP 403 abgelehnt."
+
+  HTTP_CODE=$(curl -k -s -o "${WORK_DIR}/ota_ok.json" -w '%{http_code}' -X POST \
+    -H "X-OTA-Pass: ${OTA_PASS}" \
+    -H "X-OTA-TOTP: ${TOTP_CURR}" \
+    -H "X-OTA-Target: firmware" \
+    -H "X-OTA-Sig: ${OTA_SIG_B64}" \
+    --data-binary "@${WORK_DIR}/ota_fw.bin" \
+    https://127.0.0.1:18443/cgi-bin/ota.cgi)
+  [ "$HTTP_CODE" = "200" ] || fail_with_log "Gueltiger OTA-Upload fehlgeschlagen (HTTP ${HTTP_CODE}: $(cat "${WORK_DIR}/ota_ok.json"))!"
+  ssh_guest <<< "grep -qx '${FW_SHA256}  staged-firmware.bin' /var/lib/ota/staged-firmware.sha256" \
+    || fail_with_log "Gestagete Firmware-SHA256 stimmt nicht ueberein!"
+  log "OK: Gueltiger OTA-Upload (HTTP 200) & gestagte Firmware-SHA256 verifiziert."
+
+  HTTP_CODE=$(curl -k -s -o /dev/null -w '%{http_code}' -X POST \
+    -H "X-OTA-Pass: ${OTA_PASS}" \
+    -H "X-OTA-TOTP: ${TOTP_CURR}" \
+    -H "X-OTA-Target: firmware" \
+    -H "X-OTA-Sig: ${OTA_SIG_B64}" \
+    --data-binary "@${WORK_DIR}/ota_fw.bin" \
+    https://127.0.0.1:18443/cgi-bin/ota.cgi)
+  [ "$HTTP_CODE" = "401" ] || fail_with_log "TOTP-Replay nicht mit 401 abgelehnt (bekommen: ${HTTP_CODE})!"
+  log "OK: TOTP-Replay mit HTTP 401 abgelehnt."
+
+  HTTP_CODE=$(curl -k -s -o /dev/null -w '%{http_code}' -X POST \
+    -H "X-OTA-Pass: ${OTA_PASS}" \
+    -H "X-OTA-TOTP: ${TOTP_NEXT}" \
+    -H "X-OTA-Target: uboot" \
+    -H "X-OTA-Sig: ${OTA_SIG_B64}" \
+    --data-binary "@${WORK_DIR}/ota_fw.bin" \
+    https://127.0.0.1:18443/cgi-bin/ota.cgi)
+  [ "$HTTP_CODE" = "403" ] || fail_with_log "Disarmed U-Boot OTA nicht mit 403 abgelehnt (bekommen: ${HTTP_CODE})!"
+  log "OK: Disarmed U-Boot Target mit HTTP 403 abgelehnt."
 fi
 
 # 4. SMB3 (ksmbd) End-to-End-Test (Upload -> Download -> diff)

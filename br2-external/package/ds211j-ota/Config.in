@@ -1,0 +1,5 @@
+config BR2_PACKAGE_DS211J_OTA
+	bool "ds211j-ota"
+	help
+	  Minimal RFC 6238 TOTP helper binary (ota-totp) for the DS211j
+	  OTA web server.

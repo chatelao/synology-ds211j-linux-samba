@@ -32,8 +32,32 @@ case "${1:-}" in
         p910nd -f /dev/null 0
       fi
     fi
+
+    # 5. OTA Web Server (lighttpd HTTPS on Port 8443)
+    mkdir -p /var/lib/ota/staging /etc/ota /run
+    chmod 0700 /etc/ota
+    if [ ! -s /etc/ota/tls.pem ] && command -v openssl >/dev/null 2>&1; then
+      OTA_HOST=$(hostname 2>/dev/null || printf 'ds211j')
+      if openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+        -keyout "/etc/ota/tls.pem.key.$$" \
+        -out "/etc/ota/tls.pem.crt.$$" \
+        -days 3650 \
+        -subj "/CN=${OTA_HOST}" >/dev/null 2>&1; then
+        cat "/etc/ota/tls.pem.key.$$" "/etc/ota/tls.pem.crt.$$" > "/etc/ota/tls.pem.tmp.$$"
+        chmod 0600 "/etc/ota/tls.pem.tmp.$$"
+        mv -f "/etc/ota/tls.pem.tmp.$$" /etc/ota/tls.pem
+      fi
+      rm -f "/etc/ota/tls.pem.key.$$" "/etc/ota/tls.pem.crt.$$" "/etc/ota/tls.pem.tmp.$$"
+    fi
+    if command -v lighttpd >/dev/null 2>&1 && [ -f /etc/lighttpd/ota.conf ] && [ -s /etc/ota/tls.pem ]; then
+      lighttpd -f /etc/lighttpd/ota.conf
+    fi
     ;;
   stop)
+    if [ -f /run/lighttpd-ota.pid ]; then
+      kill "$(cat /run/lighttpd-ota.pid)" 2>/dev/null || true
+      rm -f /run/lighttpd-ota.pid
+    fi
     if command -v ksmbd.control >/dev/null 2>&1; then
       ksmbd.control --shutdown 2>/dev/null || true
     fi
