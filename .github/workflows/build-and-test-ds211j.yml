@@ -139,11 +139,15 @@ jobs:
           restore-keys: |
             br-dl-${{ env.BR_VERSION }}-
 
+      - name: Make board scripts executable
+        if: steps.cache-sdk.outputs.cache-hit != 'true'
+        run: chmod +x br2-external/board/synology/ds211j/*.sh
+
       - name: Build Relocatable ARMv5 musl SDK
         if: steps.cache-sdk.outputs.cache-hit != 'true'
         run: |
           make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-sdk" qemu_arm926_test_defconfig
-          make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-sdk" toolchain sdk -j"$(nproc)"
+          make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-sdk" sdk -j"$(nproc)"
 
       - name: Save Buildroot Downloads Cache (even on failure)
         if: always() && steps.cache-sdk.outputs.cache-hit != 'true' && steps.cache-dl-sdk.outputs.cache-hit != 'true'
