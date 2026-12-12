@@ -16,6 +16,11 @@ on:
         type: boolean
         required: false
         default: false
+      clean_prod_build:
+        description: 'Produktiv-Build ohne ccache/SDK-Cache (fuer signierte Releases)'
+        type: boolean
+        required: false
+        default: false
 
 env:
   BR_VERSION: ${{ github.event.inputs.buildroot_version || '2025.02.20' }}
@@ -24,17 +29,19 @@ env:
   KBUILD_BUILD_TIMESTAMP: 'Thu Jan 1 00:00:00 UTC 1970'
   KBUILD_BUILD_USER: 'buildroot'
   KBUILD_BUILD_HOST: 'buildroot'
-  # Tune ccache for Linux kernel compilation
+  # Tune ccache for Linux kernel & userspace compilation (1.5G avoids GitHub's 10 GB LRU eviction)
   CCACHE_DIR: '/home/runner/.buildroot-ccache'
   CCACHE_COMPRESS: '1'
   CCACHE_COMPRESSLEVEL: '6'
-  CCACHE_MAXSIZE: '4G'
+  CCACHE_MAXSIZE: '1.5G'
   CCACHE_SLOPPINESS: 'time_macros,file_macro,include_file_mtime,locale'
 
 jobs:
   lint-configs:
     name: Syntax- & Konfigurationspruefung
     runs-on: ubuntu-24.04
+    # Optional: replace apt-get below with a pre-baked GHCR image:
+    # container: ghcr.io/<owner>/<repo>-ci-builder:ubuntu-24.04
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -79,9 +86,76 @@ jobs:
           chmod +x scripts/test-ota.sh
           ./scripts/test-ota.sh
 
+  build-sdk:
+    name: Build & Cache ARMv5 musl Toolchain SDK
+    needs: [lint-configs, test-ota]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Restore Toolchain SDK Cache
+        id: cache-sdk
+        uses: actions/cache@v4
+        with:
+          path: out-sdk/images/*_sdk-buildroot.tar.gz
+          key: br-sdk-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/qemu_arm926_test_defconfig') }}
+
+      - name: Install Buildroot Dependencies (on SDK cache miss)
+        if: steps.cache-sdk.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc cpio unzip rsync file wget curl git \
+            libncurses-dev python3
+
+      - name: Restore Buildroot Source Tarball Cache
+        if: steps.cache-sdk.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: buildroot-${{ env.BR_VERSION }}.tar.xz
+          key: br-src-${{ env.BR_VERSION }}
+
+      - name: Buildroot Source herunterladen & verifizieren
+        if: steps.cache-sdk.outputs.cache-hit != 'true'
+        run: |
+          TARBALL="buildroot-${BR_VERSION}.tar.xz"
+          if [ ! -f "$TARBALL" ]; then
+            curl -fsSLO "https://buildroot.org/downloads/${TARBALL}"
+            curl -fsSLO "https://buildroot.org/downloads/${TARBALL}.sign"
+            sed -n 's/^SHA256: //p' "${TARBALL}.sign" | sha256sum -c -
+          fi
+          tar -xf "$TARBALL"
+          mv "buildroot-${BR_VERSION}" buildroot
+
+      - name: Restore Buildroot Downloads Cache
+        if: steps.cache-sdk.outputs.cache-hit != 'true'
+        id: cache-dl-sdk
+        uses: actions/cache/restore@v4
+        with:
+          path: buildroot/dl
+          key: br-dl-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/**') }}
+          restore-keys: |
+            br-dl-${{ env.BR_VERSION }}-
+
+      - name: Build Relocatable ARMv5 musl SDK
+        if: steps.cache-sdk.outputs.cache-hit != 'true'
+        run: |
+          make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-sdk" qemu_arm926_test_defconfig
+          make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-sdk" toolchain sdk -j"$(nproc)"
+
+      - name: Save Buildroot Downloads Cache (even on failure)
+        if: always() && steps.cache-sdk.outputs.cache-hit != 'true' && steps.cache-dl-sdk.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: buildroot/dl
+          key: br-dl-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/**') }}
+
   build-and-test-qemu:
     name: Build ARMv5 Userspace & QEMU Integrationstest
-    needs: [lint-configs, test-ota]
+    needs: [lint-configs, test-ota, build-sdk]
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
@@ -93,7 +167,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential bc cpio unzip rsync file wget curl git \
-            libncurses-dev python3 u-boot-tools ccache \
+            libncurses-dev python3 u-boot-tools \
             qemu-system-arm smbclient netcat-openbsd openssh-client \
             ipxe-qemu openssl
 
@@ -115,23 +189,37 @@ jobs:
           tar -xf "$TARBALL"
           mv "buildroot-${BR_VERSION}" buildroot
 
+      - name: Restore Pre-built Toolchain SDK
+        id: cache-sdk-qemu
+        uses: actions/cache/restore@v4
+        with:
+          path: out-sdk/images/*_sdk-buildroot.tar.gz
+          key: br-sdk-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/qemu_arm926_test_defconfig') }}
+
+      - name: Extract & Relocate Toolchain SDK
+        if: steps.cache-sdk-qemu.outputs.cache-hit == 'true'
+        run: |
+          mkdir -p "${PWD}/sdk"
+          tar -xzf out-sdk/images/*_sdk-buildroot.tar.gz -C "${PWD}/sdk" --strip-components=1
+          "${PWD}/sdk/relocate-sdk.sh"
+
       - name: Restore Buildroot Downloads Cache
         id: cache-dl-qemu
         uses: actions/cache/restore@v4
         with:
           path: buildroot/dl
-          key: br-dl-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/qemu_arm926_test_defconfig') }}
+          key: br-dl-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/**') }}
           restore-keys: |
             br-dl-${{ env.BR_VERSION }}-
 
-      - name: Restore Kernel & Toolchain ccache
+      - name: Restore Shared ARMv5 ccache
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: br-ccache-qemu-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/qemu_arm926_test_defconfig', 'br2-external/board/synology/ds211j/linux-qemu-test.fragment') }}-${{ github.run_id }}
+          key: br-ccache-arm926-${{ env.BR_VERSION }}-qemu-${{ hashFiles('br2-external/configs/qemu_arm926_test_defconfig', 'br2-external/board/synology/ds211j/linux-qemu-test.fragment') }}-${{ github.run_id }}
           restore-keys: |
-            br-ccache-qemu-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/qemu_arm926_test_defconfig', 'br2-external/board/synology/ds211j/linux-qemu-test.fragment') }}-
-            br-ccache-qemu-${{ env.BR_VERSION }}-
+            br-ccache-arm926-${{ env.BR_VERSION }}-qemu-${{ hashFiles('br2-external/configs/qemu_arm926_test_defconfig', 'br2-external/board/synology/ds211j/linux-qemu-test.fragment') }}-
+            br-ccache-arm926-${{ env.BR_VERSION }}-
 
       - name: Make board scripts executable
         run: chmod +x br2-external/board/synology/ds211j/*.sh
@@ -139,15 +227,28 @@ jobs:
       - name: QEMU-Test-Firmware (ARMv5 arm926t + musl) bauen
         id: build-qemu
         run: |
-          ccache -z
           make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-qemu" qemu_arm926_test_defconfig
+          if [ -x "${PWD}/sdk/relocate-sdk.sh" ]; then
+            cat <<EOF >> out-qemu/.config
+          BR2_TOOLCHAIN_BUILDROOT=n
+          BR2_TOOLCHAIN_EXTERNAL=y
+          BR2_TOOLCHAIN_EXTERNAL_CUSTOM=y
+          BR2_TOOLCHAIN_EXTERNAL_PREINSTALLED=y
+          BR2_TOOLCHAIN_EXTERNAL_PATH="${PWD}/sdk"
+          BR2_TOOLCHAIN_EXTERNAL_CUSTOM_MUSL=y
+          EOF
+            make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-qemu" olddefconfig
+          fi
           make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-qemu" \
             BR2_CCACHE=y \
             BR2_CCACHE_DIR="${CCACHE_DIR}" \
             BR2_CCACHE_USE_BASEDIR=y \
             -j"$(nproc)"
-          ccache -s
-          MISSES=$(ccache --print-stats | awk '$1 == "cache_miss" {print $2}')
+          CCACHE_BIN="${PWD}/out-qemu/host/bin/ccache"
+          if [ -x "$CCACHE_BIN" ]; then
+            "$CCACHE_BIN" -s
+            MISSES=$("$CCACHE_BIN" --print-stats | awk '$1 == "cache_miss" {print $2}')
+          fi
           echo "ccache_misses=${MISSES:-1}" >> "$GITHUB_OUTPUT"
 
       - name: Save Buildroot Downloads Cache (even on failure)
@@ -156,15 +257,15 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: buildroot/dl
-          key: br-dl-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/qemu_arm926_test_defconfig') }}
+          key: br-dl-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/**') }}
 
-      - name: Save Kernel & Toolchain ccache (only on misses)
+      - name: Save Shared ARMv5 ccache (only on misses)
         if: always() && steps.build-qemu.outputs.ccache_misses != '0'
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: br-ccache-qemu-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/qemu_arm926_test_defconfig', 'br2-external/board/synology/ds211j/linux-qemu-test.fragment') }}-${{ github.run_id }}
+          key: br-ccache-arm926-${{ env.BR_VERSION }}-qemu-${{ hashFiles('br2-external/configs/qemu_arm926_test_defconfig', 'br2-external/board/synology/ds211j/linux-qemu-test.fragment') }}-${{ github.run_id }}
 
       - name: Aufgeloeste QEMU-Kernel-.config verifizieren
         run: |
@@ -197,7 +298,7 @@ jobs:
 
   build-ds211j-firmware:
     name: Build Produktiv-Firmware (Synology DS211j)
-    needs: [lint-configs, test-ota, build-and-test-qemu]
+    needs: [lint-configs, test-ota, build-sdk, build-and-test-qemu]
     if: ${{ !inputs.skip_prod_build }}
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -210,7 +311,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential bc cpio unzip rsync file wget curl git \
-            libncurses-dev python3 u-boot-tools ccache \
+            libncurses-dev python3 u-boot-tools \
             qemu-system-arm smbclient netcat-openbsd openssh-client \
             ipxe-qemu openssl
 
@@ -232,23 +333,39 @@ jobs:
           tar -xf "$TARBALL"
           mv "buildroot-${BR_VERSION}" buildroot
 
+      - name: Restore Pre-built Toolchain SDK
+        if: ${{ !inputs.clean_prod_build }}
+        id: cache-sdk-ds211j
+        uses: actions/cache/restore@v4
+        with:
+          path: out-sdk/images/*_sdk-buildroot.tar.gz
+          key: br-sdk-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/qemu_arm926_test_defconfig') }}
+
+      - name: Extract & Relocate Toolchain SDK
+        if: ${{ !inputs.clean_prod_build && steps.cache-sdk-ds211j.outputs.cache-hit == 'true' }}
+        run: |
+          mkdir -p "${PWD}/sdk"
+          tar -xzf out-sdk/images/*_sdk-buildroot.tar.gz -C "${PWD}/sdk" --strip-components=1
+          "${PWD}/sdk/relocate-sdk.sh"
+
       - name: Restore Buildroot Downloads Cache
         id: cache-dl-ds211j
         uses: actions/cache/restore@v4
         with:
           path: buildroot/dl
-          key: br-dl-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/ds211j_defconfig') }}
+          key: br-dl-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/**') }}
           restore-keys: |
             br-dl-${{ env.BR_VERSION }}-
 
-      - name: Restore Kernel & Toolchain ccache (isolated from QEMU)
+      - name: Restore Shared ARMv5 ccache (inherits QEMU userspace objects)
+        if: ${{ !inputs.clean_prod_build }}
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: br-ccache-ds211j-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/ds211j_defconfig', 'br2-external/board/synology/ds211j/linux-ds211j.fragment') }}-${{ github.run_id }}
+          key: br-ccache-arm926-${{ env.BR_VERSION }}-ds211j-${{ hashFiles('br2-external/configs/ds211j_defconfig', 'br2-external/board/synology/ds211j/linux-ds211j.fragment') }}-${{ github.run_id }}
           restore-keys: |
-            br-ccache-ds211j-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/ds211j_defconfig', 'br2-external/board/synology/ds211j/linux-ds211j.fragment') }}-
-            br-ccache-ds211j-${{ env.BR_VERSION }}-
+            br-ccache-arm926-${{ env.BR_VERSION }}-ds211j-${{ hashFiles('br2-external/configs/ds211j_defconfig', 'br2-external/board/synology/ds211j/linux-ds211j.fragment') }}-
+            br-ccache-arm926-${{ env.BR_VERSION }}-
 
       - name: Make board scripts executable
         run: chmod +x br2-external/board/synology/ds211j/*.sh
@@ -256,15 +373,28 @@ jobs:
       - name: DS211j Produktiv-Image (uImage + DTB + musl RootFS) bauen
         id: build-ds211j
         run: |
-          ccache -z
           make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-ds211j" ds211j_defconfig
+          if [ -x "${PWD}/sdk/relocate-sdk.sh" ]; then
+            cat <<EOF >> out-ds211j/.config
+          BR2_TOOLCHAIN_BUILDROOT=n
+          BR2_TOOLCHAIN_EXTERNAL=y
+          BR2_TOOLCHAIN_EXTERNAL_CUSTOM=y
+          BR2_TOOLCHAIN_EXTERNAL_PREINSTALLED=y
+          BR2_TOOLCHAIN_EXTERNAL_PATH="${PWD}/sdk"
+          BR2_TOOLCHAIN_EXTERNAL_CUSTOM_MUSL=y
+          EOF
+            make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-ds211j" olddefconfig
+          fi
           make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-ds211j" \
             BR2_CCACHE=y \
             BR2_CCACHE_DIR="${CCACHE_DIR}" \
             BR2_CCACHE_USE_BASEDIR=y \
             -j"$(nproc)"
-          ccache -s
-          MISSES=$(ccache --print-stats | awk '$1 == "cache_miss" {print $2}')
+          CCACHE_BIN="${PWD}/out-ds211j/host/bin/ccache"
+          if [ -x "$CCACHE_BIN" ]; then
+            "$CCACHE_BIN" -s
+            MISSES=$("$CCACHE_BIN" --print-stats | awk '$1 == "cache_miss" {print $2}')
+          fi
           echo "ccache_misses=${MISSES:-1}" >> "$GITHUB_OUTPUT"
 
       - name: Save Buildroot Downloads Cache (even on failure)
@@ -273,15 +403,15 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: buildroot/dl
-          key: br-dl-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/ds211j_defconfig') }}
+          key: br-dl-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/**') }}
 
-      - name: Save Kernel & Toolchain ccache (only on misses)
-        if: always() && steps.build-ds211j.outputs.ccache_misses != '0'
+      - name: Save Shared ARMv5 ccache (only on misses, skipped on clean builds)
+        if: always() && !inputs.clean_prod_build && steps.build-ds211j.outputs.ccache_misses != '0'
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: br-ccache-ds211j-${{ env.BR_VERSION }}-${{ hashFiles('br2-external/configs/ds211j_defconfig', 'br2-external/board/synology/ds211j/linux-ds211j.fragment') }}-${{ github.run_id }}
+          key: br-ccache-arm926-${{ env.BR_VERSION }}-ds211j-${{ hashFiles('br2-external/configs/ds211j_defconfig', 'br2-external/board/synology/ds211j/linux-ds211j.fragment') }}-${{ github.run_id }}
 
       - name: Aufgeloeste DS211j-Kernel-.config verifizieren
         run: |
