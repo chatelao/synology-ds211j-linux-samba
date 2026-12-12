@@ -233,14 +233,21 @@ jobs:
         run: |
           make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-qemu" qemu_arm926_test_defconfig
           if [ -x "${PWD}/sdk/relocate-sdk.sh" ]; then
+            SDK_GCC_MAJOR=$("${PWD}/sdk/bin/arm-buildroot-linux-musleabi-gcc" -dumpversion | cut -d. -f1)
             cat <<EOF >> out-qemu/.config
           BR2_TOOLCHAIN_BUILDROOT=n
           BR2_TOOLCHAIN_EXTERNAL=y
           BR2_TOOLCHAIN_EXTERNAL_CUSTOM=y
           BR2_TOOLCHAIN_EXTERNAL_PREINSTALLED=y
           BR2_TOOLCHAIN_EXTERNAL_PATH="${PWD}/sdk"
+          BR2_TOOLCHAIN_EXTERNAL_CUSTOM_PREFIX="arm-buildroot-linux-musleabi"
           BR2_TOOLCHAIN_EXTERNAL_CUSTOM_MUSL=y
+          BR2_TOOLCHAIN_EXTERNAL_HEADERS_4_19=y
+          BR2_TOOLCHAIN_EXTERNAL_GCC_${SDK_GCC_MAJOR}=y
           EOF
+            if [ -x "${PWD}/sdk/bin/arm-buildroot-linux-musleabi-g++" ]; then
+              echo "BR2_TOOLCHAIN_EXTERNAL_CXX=y" >> out-qemu/.config
+            fi
             make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-qemu" olddefconfig
           fi
           make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-qemu" \
@@ -379,14 +386,21 @@ jobs:
         run: |
           make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-ds211j" ds211j_defconfig
           if [ -x "${PWD}/sdk/relocate-sdk.sh" ]; then
+            SDK_GCC_MAJOR=$("${PWD}/sdk/bin/arm-buildroot-linux-musleabi-gcc" -dumpversion | cut -d. -f1)
             cat <<EOF >> out-ds211j/.config
           BR2_TOOLCHAIN_BUILDROOT=n
           BR2_TOOLCHAIN_EXTERNAL=y
           BR2_TOOLCHAIN_EXTERNAL_CUSTOM=y
           BR2_TOOLCHAIN_EXTERNAL_PREINSTALLED=y
           BR2_TOOLCHAIN_EXTERNAL_PATH="${PWD}/sdk"
+          BR2_TOOLCHAIN_EXTERNAL_CUSTOM_PREFIX="arm-buildroot-linux-musleabi"
           BR2_TOOLCHAIN_EXTERNAL_CUSTOM_MUSL=y
+          BR2_TOOLCHAIN_EXTERNAL_HEADERS_4_19=y
+          BR2_TOOLCHAIN_EXTERNAL_GCC_${SDK_GCC_MAJOR}=y
           EOF
+            if [ -x "${PWD}/sdk/bin/arm-buildroot-linux-musleabi-g++" ]; then
+              echo "BR2_TOOLCHAIN_EXTERNAL_CXX=y" >> out-ds211j/.config
+            fi
             make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-ds211j" olddefconfig
           fi
           make -C buildroot BR2_EXTERNAL="${PWD}/br2-external" O="${PWD}/out-ds211j" \
