@@ -15,6 +15,15 @@ chmod 0755 "${TARGET_DIR}/usr/local/sbin/ota-ctl"
 # Buildroot's default lighttpd init script listens unencrypted on port 80; we start HTTPS-only OTA in S50services
 rm -f "${TARGET_DIR}/etc/init.d/S50lighttpd"
 
+# Align NFSv3 root_squash anonuid/anongid with Buildroot's nobody user
+if [ -f "${TARGET_DIR}/etc/passwd" ] && [ -f "${TARGET_DIR}/etc/exports" ]; then
+  NOBODY_UID=$(awk -F: '$1 == "nobody" {print $3; exit}' "${TARGET_DIR}/etc/passwd")
+  NOBODY_GID=$(awk -F: '$1 == "nobody" {print $4; exit}' "${TARGET_DIR}/etc/passwd")
+  if [ -n "$NOBODY_UID" ] && [ -n "$NOBODY_GID" ]; then
+    sed -i "s/fsid=2)/anonuid=${NOBODY_UID},anongid=${NOBODY_GID},fsid=2)/g" "${TARGET_DIR}/etc/exports"
+  fi
+fi
+
 # Statisches ARMv5-Binary von rclone einbetten (0 MB RAM im Leerlauf)
 if [ ! -x "${TARGET_DIR}/usr/local/bin/rclone" ]; then
   TMP_DIR=$(mktemp -d)

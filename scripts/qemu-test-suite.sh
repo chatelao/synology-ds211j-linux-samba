@@ -292,6 +292,7 @@ else
     grep -q "\[UU\]" /proc/mdstat
 
     echo "RAID1_SURVIVAL_TOKEN" > /srv/data/raid_check.txt
+    chmod 0644 /srv/data/raid_check.txt
     sync
     mdadm /dev/md0 --fail /dev/sdb
     for _ in $(seq 1 10); do
@@ -321,7 +322,13 @@ EOF
 
     mkdir -p /mnt/nfs_test /mnt/nfs_media
     mount -t nfs -o vers=3,nolock 127.0.0.1:/srv/data /mnt/nfs_test
-    grep -qx "RAID1_SURVIVAL_TOKEN" /mnt/nfs_test/raid_check.txt
+    if ! grep -qx "RAID1_SURVIVAL_TOKEN" /mnt/nfs_test/raid_check.txt; then
+      ls -ld /srv /srv/data /mnt/nfs_test || true
+      ls -la /srv/data /mnt/nfs_test || true
+      id nobody || true
+      exportfs -v || true
+      exit 1
+    fi
     echo "NFS3_WRITE_OK" > /mnt/nfs_test/nfs_write_test.txt
     grep -qx "NFS3_WRITE_OK" /srv/data/nfs_write_test.txt
     rm -f /mnt/nfs_test/nfs_write_test.txt
