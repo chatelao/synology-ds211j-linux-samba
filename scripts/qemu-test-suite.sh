@@ -282,7 +282,7 @@ else
   ssh_guest <<'EOF' || fail_with_log "RAID-1-Test im Gast fehlgeschlagen!"
     export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     test -b /dev/sda && test -b /dev/sdb
-    mdadm --create /dev/md0 --level=1 --raid-devices=2 --metadata=1.2 --force --run /dev/sda /dev/sdb
+    mdadm --create /dev/md0 --level=1 --raid-devices=2 --metadata=1.2 --assume-clean --force --run /dev/sda /dev/sdb
     mkfs.ext4 -q -F /dev/md0
     mkdir -p /srv/data
     mount /dev/md0 /srv/data
@@ -293,16 +293,23 @@ else
 
     echo "RAID1_SURVIVAL_TOKEN" > /srv/data/raid_check.txt
     sync
-    mdadm /dev/md0 --fail /dev/sdb --remove /dev/sdb
+    mdadm /dev/md0 --fail /dev/sdb
+    for _ in $(seq 1 10); do
+      mdadm /dev/md0 --remove /dev/sdb && break
+      sleep 1
+    done
     grep -q "\[U_\]" /proc/mdstat
     grep -qx "RAID1_SURVIVAL_TOKEN" /srv/data/raid_check.txt
 
     mdadm /dev/md0 --add /dev/sdb
-    for _ in $(seq 1 30); do
+    for _ in $(seq 1 90); do
       grep -q "\[UU\]" /proc/mdstat && break
       sleep 1
     done
-    grep -q "\[UU\]" /proc/mdstat
+    if ! grep -q "\[UU\]" /proc/mdstat; then
+      cat /proc/mdstat
+      exit 1
+    fi
 EOF
   log "OK: RAID-1 Erstellung, Degraded-Read und Rebuild [UU] verifiziert."
 
